@@ -19,6 +19,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.bydbtnotify.shared.BtProtocol
 import com.bydbtnotify.shared.NotifPacket
+import com.bydbtnotify.shared.SecureSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +58,12 @@ class BtServerService : Service() {
 
     @Volatile
     private var clientOutput: BufferedOutputStream? = null
+
+    @Volatile
+    private var sessionEncrypted = false
+
+    private var failedAuthAttempts = 0
+    private var lockoutUntilMs = 0L
 
     private lateinit var ttsSpeaker: TtsSpeaker
     private lateinit var chimePlayer: ChimePlayer
@@ -247,6 +254,14 @@ class BtServerService : Service() {
                 }
 
                 try {
+                    val nowMs = System.currentTimeMillis()
+                    if (lockoutUntilMs > nowMs) {
+                        val rem = ((lockoutUntilMs - nowMs) / 1000L).coerceAtLeast(1L)
+                        CarNotifStore.updateServerState(ServerStatus.STOPPED, "Security Lockout (${rem}s) — unauthorized attempts")
+                        delay(2000L)
+                        continue
+                    }
+
                     val srv = adapter.listenUsingRfcommWithServiceRecord(
                         BtProtocol.SERVICE_NAME,
                         BtProtocol.SERVICE_UUID
@@ -262,14 +277,22 @@ class BtServerService : Service() {
                     if (settingsNow.lockedPhoneMac.isNotBlank() &&
                         !remoteMac.equals(settingsNow.lockedPhoneMac, ignoreCase = true)
                     ) {
-                        // Anti-hijack: immediately drop unauthorized Bluetooth devices
                         runCatching { sock.close() }
+                        failedAuthAttempts++
+                        DiagLog.i("SEC", "Blocked unauthorized MAC $remoteMac (attempt $failedAuthAttempts/3)")
+                        if (failedAuthAttempts >= 3) {
+                            lockoutUntilMs = System.currentTimeMillis() + 60_000L
+                            failedAuthAttempts = 0
+                            DiagLog.i("SEC", "60s security lockout triggered")
+                        }
                         CarNotifStore.updateServerState(
                             ServerStatus.LISTENING,
                             "Blocked unauthorized device ($remoteMac)"
                         )
                         continue
                     }
+                    failedAuthAttempts = 0
+                    DiagLog.i("BT", "Accepted connection from $remoteMac")
 
                     synchronized(writeLock) {
                         clientSocket = sock
@@ -289,6 +312,10 @@ class BtServerService : Service() {
                         detail = "Connected to $peerName — awaiting handshake..."
                     )
                     readClientLoop(sock, peerName, remoteMac)
+                    if (CarSettingsStore.get(this@BtServerService).settings.value.autoClearOnDisconnect) {
+                        CarNotifStore.clearHistory()
+                        DiagLog.i("PRIV", "Auto-cleared notification history on disconnect")
+                    }
                 } catch (_: SecurityException) {
                     CarNotifStore.updateServerState(ServerStatus.STOPPED, "Grant Bluetooth permission")
                     delay(4000L)
@@ -302,16 +329,41 @@ class BtServerService : Service() {
     }
 
     private fun readClientLoop(sock: BluetoothSocket, fallbackPeer: String, remoteMac: String) {
+        val store = CarSettingsStore.get(this)
+        val pairKey = store.settings.value.pairingKeyBase64
+        val reqEnc = store.settings.value.requireEncryption
+        sessionEncrypted = false
+
         BufferedReader(InputStreamReader(sock.inputStream, StandardCharsets.UTF_8)).use { reader ->
             while (true) {
-                val line = reader.readLine() ?: break
+                val rawLine = reader.readLine() ?: break
+                val line = if (SecureSession.isEncryptedFrame(rawLine)) {
+                    val dec = SecureSession.decryptLine(rawLine, pairKey)
+                    if (dec == null) {
+                        failedAuthAttempts++
+                        DiagLog.i("SEC", "AES-256-GCM decrypt failed from $remoteMac ($failedAuthAttempts/3)")
+                        if (failedAuthAttempts >= 3) {
+                            lockoutUntilMs = System.currentTimeMillis() + 60_000L
+                            failedAuthAttempts = 0
+                        }
+                        break
+                    }
+                    sessionEncrypted = true
+                    dec
+                } else {
+                    if (reqEnc) {
+                        DiagLog.i("SEC", "Rejected unencrypted frame (encryption required)")
+                        break
+                    }
+                    rawLine
+                }
+
                 val packet = NotifPacket.fromJsonLine(line) ?: continue
                 when (packet.type) {
                     BtProtocol.TYPE_HELLO -> {
                         val carName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                         sendToClient(NotifPacket.helloAck(carName))
                         val phoneName = packet.deviceName.ifBlank { fallbackPeer }
-                        val store = CarSettingsStore.get(this)
                         if (store.settings.value.autoLockPhone &&
                             store.settings.value.lockedPhoneMac.isBlank() &&
                             remoteMac.isNotBlank()
@@ -319,7 +371,9 @@ class BtServerService : Service() {
                             store.pinPhone(remoteMac, phoneName)
                         }
                         val bat = if (packet.batteryPct >= 0) " • ${packet.batteryPct}%${if (packet.isCharging) "⚡" else ""}" else ""
+                        val encTag = if (sessionEncrypted) " • AES-256" else ""
                         val lockTag = if (store.settings.value.lockedPhoneMac.isNotBlank()) " 🔒" else ""
+                        DiagLog.i("BT", "Handshake OK: $phoneName$bat$encTag")
                         CarNotifStore.updateServerState(
                             status = ServerStatus.CONNECTED,
                             handshakeVerified = true,
@@ -328,7 +382,7 @@ class BtServerService : Service() {
                             phoneBatteryPct = packet.batteryPct,
                             phoneCharging = packet.isCharging,
                             lastHeartbeatMs = System.currentTimeMillis(),
-                            detail = "Handshake OK$lockTag • $phoneName$bat (${packet.appCount} apps)"
+                            detail = "Handshake OK$lockTag$encTag • $phoneName$bat (${packet.appCount} apps)"
                         )
                         BydNotifyWidgetProvider.refreshAll(this)
                         updateNotification("Handshake OK • $phoneName$bat")
@@ -349,14 +403,25 @@ class BtServerService : Service() {
     private fun sendToClient(packet: NotifPacket) {
         synchronized(writeLock) {
             val out = clientOutput ?: return
+            val plain = packet.toJsonLine()
+            val wire = if (sessionEncrypted) {
+                val key = CarSettingsStore.get(this).settings.value.pairingKeyBase64
+                SecureSession.encryptLine(plain, key) ?: return
+            } else {
+                plain
+            }
             runCatching {
-                out.write(packet.toJsonLine().toByteArray(StandardCharsets.UTF_8))
+                out.write(wire.toByteArray(StandardCharsets.UTF_8))
                 out.flush()
             }
         }
     }
 
     private fun handleIncomingNotification(packet: NotifPacket) {
+        if (CarNotifStore.isConversationMuted(packet)) {
+            DiagLog.i("MUTE", "Snoozed alert from ${packet.appName} / ${packet.title}")
+            return
+        }
         CarNotifStore.addNotification(packet)
         BydNotifyWidgetProvider.refreshAll(this)
         val settings = CarSettingsStore.get(this).settings.value
@@ -368,7 +433,7 @@ class BtServerService : Service() {
             chimePlayer.playForCategory(packet.category)
         }
         if (settings.ttsEnabled && packet.allowTts) {
-            ttsSpeaker.speakNotification(packet, privacyMode = effectivePrivate)
+            ttsSpeaker.speakNotification(packet, privacyMode = effectivePrivate, speed = settings.ttsSpeed)
         }
     }
 

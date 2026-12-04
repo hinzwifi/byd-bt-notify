@@ -12,8 +12,8 @@ android {
         applicationId = "com.bydbtnotify.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.2.0"
+        versionCode = 7
+        versionName = "3.0.0"
     }
 
     buildTypes {
@@ -57,6 +57,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

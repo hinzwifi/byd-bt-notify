@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.bydbtnotify.shared.LanguageDetector
 import com.bydbtnotify.shared.NotifPacket
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,7 +49,7 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    fun speakNotification(packet: NotifPacket, privacyMode: Boolean, forceFull: Boolean = false) {
+    fun speakNotification(packet: NotifPacket, privacyMode: Boolean, forceFull: Boolean = false, speed: Float = 1.0f) {
         val sender = packet.sender.ifBlank { packet.title.ifBlank { packet.appName } }
         val spoken = if (privacyMode && !forceFull) {
             "New ${packet.appName} message from $sender."
@@ -60,6 +61,18 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
                 }
                 if (packet.text.isNotBlank()) append(packet.text)
             }
+        }
+        // Smart English vs Tagalog/Filipino locale selection
+        runCatching {
+            val targetLocale = if (LanguageDetector.looksTagalogOrTaglish(spoken)) {
+                Locale("fil", "PH")
+            } else {
+                Locale.US
+            }
+            if (tts?.isLanguageAvailable(targetLocale) ?: -1 >= TextToSpeech.LANG_AVAILABLE) {
+                tts?.language = targetLocale
+            }
+            tts?.setSpeechRate(speed.coerceIn(0.8f, 1.4f))
         }
         speakText(spoken.trim(), interrupt = forceFull)
     }

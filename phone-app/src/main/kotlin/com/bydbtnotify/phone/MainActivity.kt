@@ -41,18 +41,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.bydbtnotify.shared.AccentPreset
+import com.bydbtnotify.shared.SecureSession
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,8 +125,23 @@ private fun PhoneDashboardScreen() {
     val silentTtsPackages by store.silentTtsPackages.collectAsState()
     val targetAddress by store.targetDeviceAddress.collectAsState()
     val targetName by store.targetDeviceName.collectAsState()
+    val pairingKey by store.pairingKey.collectAsState()
     val dndUntilMs by store.dndUntilMs.collectAsState()
     val btState by BtClientManager.state.collectAsState()
+
+    val qrLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val uri = res.data?.getStringExtra(QrScanActivity.EXTRA_QR_URI).orEmpty()
+        val parsed = SecureSession.parseQrUri(uri)
+        if (parsed != null) {
+            store.setTargetDevice(parsed.mac, parsed.name)
+            store.setPairingKey(parsed.keyBase64)
+            BtBridgeService.start(context)
+            BtClientManager.triggerImmediateReconnect(context)
+            Toast.makeText(context, "QR Paired (AES-256 Encrypted) with ${parsed.name}!", Toast.LENGTH_LONG).show()
+        }
+    }
 
     var hasBtPermission by remember { mutableStateOf(checkBtPermissions(context)) }
     var hasNotifAccess by remember { mutableStateOf(checkNotifListenerEnabled(context)) }
@@ -178,7 +187,7 @@ private fun PhoneDashboardScreen() {
             TopAppBar(
                 title = {
                     Column {
-                        Text("BYD Notify v2.0", fontWeight = FontWeight.Bold)
+                        Text("BYD Notify v3.0", fontWeight = FontWeight.Bold)
                         val dndActive = dndUntilMs > System.currentTimeMillis()
                         Text(
                             if (dndActive) "DND ACTIVE (VIPs only) • ${allowedPackages.size} apps"
@@ -190,7 +199,7 @@ private fun PhoneDashboardScreen() {
                 },
                 actions = {
                     IconButton(onClick = { showRulesDialog = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Filters & Backup")
+                        Icon(Icons.Default.Settings, contentDescription = "Theme, Filters & OTA")
                     }
                 }
             )
@@ -216,13 +225,14 @@ private fun PhoneDashboardScreen() {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color.White)
+                        Icon(Icons.Default.Notifications, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            val encTag = if (pairingKey.isNotBlank()) " • AES-256 🔒" else ""
                             Text(
                                 text = when {
-                                    btState.handshakeVerified -> "Connected & Verified"
-                                    btState.status == BtConnectionStatus.CONNECTING -> "Connecting..."
+                                    btState.handshakeVerified -> "Connected & Verified$encTag"
+                                    btState.status == BtConnectionStatus.CONNECTING -> "Connecting...$encTag"
                                     else -> "Not Connected"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
@@ -251,6 +261,14 @@ private fun PhoneDashboardScreen() {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
+                                qrLauncher.launch(Intent(context, QrScanActivity::class.java))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Scan Car QR", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
                                 if (!hasBtPermission) {
                                     permissionLauncher.launch(requiredRuntimePermissions())
                                 } else {
@@ -259,10 +277,8 @@ private fun PhoneDashboardScreen() {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (targetName.isBlank()) "Pick BYD Car" else targetName,
+                                text = if (targetName.isBlank()) "Pick BT" else targetName,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -276,8 +292,6 @@ private fun PhoneDashboardScreen() {
                             },
                             enabled = btState.status == BtConnectionStatus.CONNECTED
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
                             Text("Test")
                         }
                     }
@@ -343,8 +357,7 @@ private fun PhoneDashboardScreen() {
                         val count = store.applyPhEssentialsPreset(installedApps.map { it.packageName }.toSet())
                         Toast.makeText(context, "Enabled $count PH Essential apps!", Toast.LENGTH_SHORT).show()
                     },
-                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("PH Essentials") }
+                    label = { Text("★ PH Essentials") }
                 )
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = {
@@ -373,7 +386,7 @@ private fun PhoneDashboardScreen() {
                             Image(bitmap = app.icon, contentDescription = app.label, modifier = Modifier.size(38.dp))
                         } else {
                             Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.NotificationsActive, contentDescription = null)
+                                Icon(Icons.Default.Notifications, contentDescription = null)
                             }
                         }
                         Spacer(Modifier.width(10.dp))
@@ -382,22 +395,14 @@ private fun PhoneDashboardScreen() {
                             Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (checked) {
-                            IconButton(onClick = { store.togglePrivate(app.packageName) }, modifier = Modifier.size(36.dp)) {
-                                Icon(
-                                    imageVector = if (isPriv) Icons.Default.Lock else Icons.Default.LockOpen,
-                                    contentDescription = "Per-app Privacy",
-                                    tint = if (isPriv) Color(0xFFA78BFA) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(onClick = { store.toggleSilentTts(app.packageName) }, modifier = Modifier.size(36.dp)) {
-                                Icon(
-                                    imageVector = if (isMutedTts) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Per-app TTS",
-                                    tint = if (isMutedTts) Color(0xFFF87171) else Color(0xFF34D399),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            TextButton(
+                                onClick = { store.togglePrivate(app.packageName) },
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(if (isPriv) "🔒" else "🔓") }
+                            TextButton(
+                                onClick = { store.toggleSilentTts(app.packageName) },
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(if (isMutedTts) "🔇" else "🔊") }
                         }
                         Switch(checked = checked, onCheckedChange = { store.setAllowed(app.packageName, it) })
                     }
@@ -627,7 +632,7 @@ private fun PairedDevicePickerDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.Bluetooth,
+                                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.Lock,
                                 contentDescription = null,
                                 tint = if (selected) Color(0xFF34D399) else MaterialTheme.colorScheme.primary
                             )

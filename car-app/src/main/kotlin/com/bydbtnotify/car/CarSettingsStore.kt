@@ -2,6 +2,7 @@ package com.bydbtnotify.car
 
 import android.content.Context
 import com.bydbtnotify.shared.AccentPreset
+import com.bydbtnotify.shared.SecureSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +28,14 @@ data class CarSettings(
     val lockedPhoneMac: String = "",
     val lockedPhoneName: String = "",
     val autoLockPhone: Boolean = true,
+    val pairingKeyBase64: String = "",
+    val requireEncryption: Boolean = false,
+    val quickReply1: String = "Driving, call later",
+    val quickReply2: String = "On my way",
+    val quickReply3: String = "👍",
+    val ttsSpeed: Float = 1.0f,
+    val autoClearOnDisconnect: Boolean = false,
+    val nightDimmerEnabled: Boolean = true,
     val dndUntilMs: Long = 0L
 ) {
     fun isDarkNow(): Boolean = when (themeMode) {
@@ -37,6 +46,14 @@ data class CarSettings(
             hour < 6 || hour >= 18
         }
     }
+
+    fun isNightDimNow(): Boolean {
+        if (!nightDimmerEnabled) return false
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return hour >= 19 || hour < 6
+    }
+
+    fun quickReplies(): List<String> = listOf(quickReply1, quickReply2, quickReply3).filter { it.isNotBlank() }
 }
 
 class CarSettingsStore(context: Context) {
@@ -58,6 +75,11 @@ class CarSettingsStore(context: Context) {
         val accent = runCatching {
             AccentPreset.valueOf(prefs.getString(KEY_ACCENT, AccentPreset.OCEAN.name) ?: AccentPreset.OCEAN.name)
         }.getOrDefault(AccentPreset.OCEAN)
+        var pairKey = prefs.getString(KEY_PAIR_KEY, "") ?: ""
+        if (pairKey.isBlank()) {
+            pairKey = SecureSession.generateKeyBase64()
+            prefs.edit().putString(KEY_PAIR_KEY, pairKey).apply()
+        }
         return CarSettings(
             bannerEnabled = prefs.getBoolean(KEY_BANNER, true),
             ttsEnabled = prefs.getBoolean(KEY_TTS, true),
@@ -74,6 +96,14 @@ class CarSettingsStore(context: Context) {
             lockedPhoneMac = prefs.getString(KEY_LOCKED_MAC, "") ?: "",
             lockedPhoneName = prefs.getString(KEY_LOCKED_NAME, "") ?: "",
             autoLockPhone = prefs.getBoolean(KEY_AUTO_LOCK, true),
+            pairingKeyBase64 = pairKey,
+            requireEncryption = prefs.getBoolean(KEY_REQ_ENC, false),
+            quickReply1 = prefs.getString(KEY_QR1, "Driving, call later") ?: "Driving, call later",
+            quickReply2 = prefs.getString(KEY_QR2, "On my way") ?: "On my way",
+            quickReply3 = prefs.getString(KEY_QR3, "👍") ?: "👍",
+            ttsSpeed = prefs.getFloat(KEY_TTS_SPEED, 1.0f),
+            autoClearOnDisconnect = prefs.getBoolean(KEY_AUTO_CLEAR, false),
+            nightDimmerEnabled = prefs.getBoolean(KEY_NIGHT_DIM, true),
             dndUntilMs = prefs.getLong(KEY_DND, 0L)
         )
     }
@@ -96,6 +126,14 @@ class CarSettingsStore(context: Context) {
             .putString(KEY_LOCKED_MAC, next.lockedPhoneMac)
             .putString(KEY_LOCKED_NAME, next.lockedPhoneName)
             .putBoolean(KEY_AUTO_LOCK, next.autoLockPhone)
+            .putString(KEY_PAIR_KEY, next.pairingKeyBase64)
+            .putBoolean(KEY_REQ_ENC, next.requireEncryption)
+            .putString(KEY_QR1, next.quickReply1)
+            .putString(KEY_QR2, next.quickReply2)
+            .putString(KEY_QR3, next.quickReply3)
+            .putFloat(KEY_TTS_SPEED, next.ttsSpeed)
+            .putBoolean(KEY_AUTO_CLEAR, next.autoClearOnDisconnect)
+            .putBoolean(KEY_NIGHT_DIM, next.nightDimmerEnabled)
             .putLong(KEY_DND, next.dndUntilMs)
             .apply()
         _settings.value = next
@@ -116,6 +154,12 @@ class CarSettingsStore(context: Context) {
     fun setAutoLockPhone(v: Boolean) = update { it.copy(autoLockPhone = v) }
     fun pinPhone(mac: String, name: String) = update { it.copy(lockedPhoneMac = mac, lockedPhoneName = name) }
     fun unpinPhone() = update { it.copy(lockedPhoneMac = "", lockedPhoneName = "") }
+    fun regeneratePairingKey() = update { it.copy(pairingKeyBase64 = SecureSession.generateKeyBase64(), lockedPhoneMac = "", lockedPhoneName = "") }
+    fun setRequireEncryption(v: Boolean) = update { it.copy(requireEncryption = v) }
+    fun setQuickReplies(r1: String, r2: String, r3: String) = update { it.copy(quickReply1 = r1, quickReply2 = r2, quickReply3 = r3) }
+    fun setTtsSpeed(v: Float) = update { it.copy(ttsSpeed = v) }
+    fun setAutoClearOnDisconnect(v: Boolean) = update { it.copy(autoClearOnDisconnect = v) }
+    fun setNightDimmerEnabled(v: Boolean) = update { it.copy(nightDimmerEnabled = v) }
     fun setDndUntilMs(v: Long) = update { it.copy(dndUntilMs = v) }
 
     fun exportJson(): String {
@@ -168,6 +212,14 @@ class CarSettingsStore(context: Context) {
         private const val KEY_LOCKED_MAC = "locked_phone_mac"
         private const val KEY_LOCKED_NAME = "locked_phone_name"
         private const val KEY_AUTO_LOCK = "auto_lock_phone"
+        private const val KEY_PAIR_KEY = "aes_pair_key"
+        private const val KEY_REQ_ENC = "require_enc"
+        private const val KEY_QR1 = "quick_reply_1"
+        private const val KEY_QR2 = "quick_reply_2"
+        private const val KEY_QR3 = "quick_reply_3"
+        private const val KEY_TTS_SPEED = "tts_speed"
+        private const val KEY_AUTO_CLEAR = "auto_clear_disconnect"
+        private const val KEY_NIGHT_DIM = "night_dimmer"
         private const val KEY_DND = "dnd_until"
 
         @Volatile

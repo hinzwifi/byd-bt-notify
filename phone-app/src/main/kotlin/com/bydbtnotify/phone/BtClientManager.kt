@@ -14,6 +14,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.bydbtnotify.shared.BtProtocol
 import com.bydbtnotify.shared.NotifPacket
+import com.bydbtnotify.shared.SecureSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,9 @@ object BtClientManager {
 
     @Volatile
     private var output: BufferedOutputStream? = null
+
+    @Volatile
+    private var activePairingKey: String = ""
 
     private var connectionJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -154,6 +158,7 @@ object BtClientManager {
             }
 
             val allowedCount = AllowedAppsStore.get(appContext).allowedPackages.value.size
+            activePairingKey = AllowedAppsStore.get(appContext).pairingKey.value
             val phoneModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
             val (batPct, charging) = readBatteryStatus(appContext)
             val helloSentAt = System.currentTimeMillis()
@@ -181,8 +186,14 @@ object BtClientManager {
 
             BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 while (true) {
-                    val line = reader.readLine() ?: break
-                    val packet = NotifPacket.fromJsonLine(line) ?: continue
+                    val rawLine = reader.readLine() ?: break
+                    val key = activePairingKey
+                    val decoded = if (key.isNotBlank()) {
+                        SecureSession.decryptLine(rawLine, key) ?: continue
+                    } else {
+                        rawLine
+                    }
+                    val packet = NotifPacket.fromJsonLine(decoded) ?: continue
                     when (packet.type) {
                         BtProtocol.TYPE_HELLO_ACK -> {
                             val rtt = (System.currentTimeMillis() - helloSentAt).coerceAtLeast(1L)
@@ -332,7 +343,14 @@ object BtClientManager {
         return synchronized(writeLock) {
             val out = output ?: return false
             try {
-                val bytes = packet.toJsonLine().toByteArray(StandardCharsets.UTF_8)
+                val plain = packet.toJsonLine()
+                val key = activePairingKey
+                val wire = if (key.isNotBlank()) {
+                    SecureSession.encryptLine(plain, key) ?: return false
+                } else {
+                    plain
+                }
+                val bytes = wire.toByteArray(StandardCharsets.UTF_8)
                 out.write(bytes)
                 out.flush()
                 if (countAsNotif) {

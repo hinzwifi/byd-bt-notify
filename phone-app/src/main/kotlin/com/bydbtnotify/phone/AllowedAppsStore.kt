@@ -57,6 +57,9 @@ class AllowedAppsStore(context: Context) {
     )
     val accentPreset: StateFlow<AccentPreset> = _accentPreset.asStateFlow()
 
+    private val _pairingKey = MutableStateFlow(prefs.getString(KEY_PAIRING_KEY, "") ?: "")
+    val pairingKey: StateFlow<String> = _pairingKey.asStateFlow()
+
     private fun loadSet(key: String): Set<String> =
         prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
 
@@ -138,6 +141,11 @@ class AllowedAppsStore(context: Context) {
         _accentPreset.value = accent
     }
 
+    fun setPairingKey(keyBase64: String) {
+        prefs.edit().putString(KEY_PAIRING_KEY, keyBase64.trim()).apply()
+        _pairingKey.value = keyBase64.trim()
+    }
+
     fun currentFilterConfig(): FilterConfig {
         val vips = _vipSendersCsv.value
             .split(",")
@@ -215,6 +223,7 @@ class AllowedAppsStore(context: Context) {
         private const val KEY_DND_UNTIL = "dnd_until_ms"
         private const val KEY_DESIGN = "design_system"
         private const val KEY_ACCENT = "accent_preset"
+        private const val KEY_PAIRING_KEY = "aes_pairing_key"
 
         @Volatile
         private var instance: AllowedAppsStore? = null

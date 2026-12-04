@@ -34,6 +34,29 @@ object CarNotifStore {
     private val _unreadCount = MutableStateFlow(0)
     val unreadCount: StateFlow<Int> = _unreadCount.asStateFlow()
 
+    private val mutedConversations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun conversationKey(packet: NotifPacket): String =
+        "${packet.packageName}|${packet.title.ifBlank { packet.sender }}"
+
+    fun muteConversationFor1Hour(packet: NotifPacket) {
+        val key = conversationKey(packet)
+        mutedConversations[key] = System.currentTimeMillis() + 3_600_000L
+        if (mutedConversations.size > 40) {
+            val now = System.currentTimeMillis()
+            mutedConversations.entries.removeIf { it.value <= now }
+        }
+    }
+
+    fun isConversationMuted(packet: NotifPacket): Boolean {
+        val until = mutedConversations[conversationKey(packet)] ?: return false
+        if (until <= System.currentTimeMillis()) {
+            mutedConversations.remove(conversationKey(packet))
+            return false
+        }
+        return true
+    }
+
     fun updateServerState(
         status: ServerStatus,
         detail: String,

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.bydbtnotify.shared.BtProtocol
@@ -26,6 +28,8 @@ class NotifForwarderService : NotificationListenerService() {
 
     private val recentFingerprints = ConcurrentHashMap<String, Long>()
     private val replyTargets = ConcurrentHashMap<String, ReplyTarget>()
+    private val coalesceHandler = Handler(Looper.getMainLooper())
+    private val pendingCoalesce = ConcurrentHashMap<String, Runnable>()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -40,6 +44,8 @@ class NotifForwarderService : NotificationListenerService() {
 
     override fun onDestroy() {
         activeInstance = null
+        coalesceHandler.removeCallbacksAndMessages(null)
+        pendingCoalesce.clear()
         replyTargets.clear()
         super.onDestroy()
     }
@@ -125,7 +131,15 @@ class NotifForwarderService : NotificationListenerService() {
             isCall = isCall
         )
 
-        BtClientManager.sendNotification(packet)
+        // Rate-limit / coalesce rapid bursts per conversation (300ms debounce)
+        val coalesceKey = "$pkg|$finalTitle"
+        pendingCoalesce.remove(coalesceKey)?.let { coalesceHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingCoalesce.remove(coalesceKey)
+            BtClientManager.sendNotification(packet)
+        }
+        pendingCoalesce[coalesceKey] = task
+        coalesceHandler.postDelayed(task, if (isCall) 0L else COALESCE_DELAY_MS)
     }
 
     private fun performReplyInternal(notifKey: String, replyText: String): Boolean {
@@ -196,6 +210,7 @@ class NotifForwarderService : NotificationListenerService() {
 
     companion object {
         private const val DEDUPE_WINDOW_MS = 2500L
+        private const val COALESCE_DELAY_MS = 300L
         private const val MAX_REPLY_TARGETS = 30
 
         @Volatile

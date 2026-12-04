@@ -235,8 +235,9 @@ class HeadsUpOverlayManager(
 
         val compact = settings.compactTicker || entries.size >= 2
         val tokens = UiStyleTokens.resolve(settings.designSystem, isDark, settings.accentPreset)
+        container.alpha = if (settings.isNightDimNow()) 0.78f else 1.0f
         entries.forEachIndexed { idx, entry ->
-            val card = buildCardView(entry, compact, settings.compactTicker, isDark, tokens)
+            val card = buildCardView(entry, compact, settings.compactTicker, isDark, tokens, settings.quickReplies())
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -290,7 +291,14 @@ class HeadsUpOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildCardView(entry: BannerEntry, compact: Boolean, tickerOnly: Boolean, isDark: Boolean, tokens: DesignTokens): View {
+    private fun buildCardView(
+        entry: BannerEntry,
+        compact: Boolean,
+        tickerOnly: Boolean,
+        isDark: Boolean,
+        tokens: DesignTokens,
+        quickReplies: List<String>
+    ): View {
         val packet = entry.packet
         val accentColor = runCatching { Color.parseColor(packet.accentHex) }.getOrDefault(Color.parseColor(tokens.accentHex))
         val bgColor = Color.parseColor(tokens.bannerBgHex)
@@ -362,7 +370,7 @@ class HeadsUpOverlayManager(
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, 0, 0, dp(10))
                 }
-                val presets = listOf("Driving, call later", "On my way", "👍")
+                val presets = quickReplies.ifEmpty { listOf("Driving, call later", "On my way", "👍") }
                 presets.forEachIndexed { i, text ->
                     val chip = Button(appContext).apply {
                         this.text = text
