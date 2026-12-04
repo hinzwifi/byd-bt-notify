@@ -42,6 +42,16 @@ class AllowedAppsStore(context: Context) {
     private val _dndUntilMs = MutableStateFlow(prefs.getLong(KEY_DND_UNTIL, 0L))
     val dndUntilMs: StateFlow<Long> = _dndUntilMs.asStateFlow()
 
+    private val _designSystem = MutableStateFlow(
+        runCatching {
+            PhoneUiDesignSystem.valueOf(prefs.getString(KEY_DESIGN, PhoneUiDesignSystem.MATERIAL_3.name) ?: PhoneUiDesignSystem.MATERIAL_3.name)
+        }.getOrDefault(PhoneUiDesignSystem.MATERIAL_3)
+    )
+    val designSystem: StateFlow<PhoneUiDesignSystem> = _designSystem.asStateFlow()
+
+    private val _githubToken = MutableStateFlow(prefs.getString(KEY_GH_TOKEN, "") ?: "")
+    val githubToken: StateFlow<String> = _githubToken.asStateFlow()
+
     private fun loadSet(key: String): Set<String> =
         prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
 
@@ -111,6 +121,16 @@ class AllowedAppsStore(context: Context) {
     fun setDndUntilMs(untilMs: Long) {
         prefs.edit().putLong(KEY_DND_UNTIL, untilMs).apply()
         _dndUntilMs.value = untilMs
+    }
+
+    fun setDesignSystem(style: PhoneUiDesignSystem) {
+        prefs.edit().putString(KEY_DESIGN, style.name).apply()
+        _designSystem.value = style
+    }
+
+    fun setGithubToken(token: String) {
+        prefs.edit().putString(KEY_GH_TOKEN, token).apply()
+        _githubToken.value = token
     }
 
     fun currentFilterConfig(): FilterConfig {
@@ -188,6 +208,8 @@ class AllowedAppsStore(context: Context) {
         private const val KEY_BLOCK_PROMOS = "block_promos"
         private const val KEY_VIP_CSV = "vip_senders_csv"
         private const val KEY_DND_UNTIL = "dnd_until_ms"
+        private const val KEY_DESIGN = "design_system"
+        private const val KEY_GH_TOKEN = "github_token"
 
         @Volatile
         private var instance: AllowedAppsStore? = null

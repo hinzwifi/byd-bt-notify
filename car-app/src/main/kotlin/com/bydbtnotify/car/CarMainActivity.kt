@@ -60,19 +60,20 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -96,28 +97,12 @@ class CarMainActivity : ComponentActivity() {
             val settingsStore = remember { CarSettingsStore.get(this) }
             val settings by settingsStore.settings.collectAsState()
             val isDark = settings.isDarkNow()
-            val colors = if (isDark) {
-                darkColorScheme(
-                    primary = Color(0xFF38BDF8),
-                    onPrimary = Color(0xFF082F49),
-                    secondary = Color(0xFF34D399),
-                    background = Color(0xFF090F1D),
-                    surface = Color(0xFF111827),
-                    surfaceVariant = Color(0xFF1E293B)
-                )
-            } else {
-                lightColorScheme(
-                    primary = Color(0xFF0284C7),
-                    onPrimary = Color.White,
-                    secondary = Color(0xFF059669),
-                    background = Color(0xFFF1F5F9),
-                    surface = Color.White,
-                    surfaceVariant = Color(0xFFE2E8F0)
-                )
+            val tokens = remember(settings.designSystem, isDark) {
+                UiStyleTokens.resolve(settings.designSystem, isDark)
             }
-            MaterialTheme(colorScheme = colors) {
-                Surface(modifier = Modifier.fillMaxSize(), color = colors.background) {
-                    CarTabletDashboard(isDark = isDark)
+            MaterialTheme(colorScheme = tokens.colorScheme) {
+                Surface(modifier = Modifier.fillMaxSize(), color = tokens.colorScheme.background) {
+                    CarTabletDashboard(isDark = isDark, tokens = tokens)
                 }
             }
         }
@@ -130,7 +115,7 @@ class CarMainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CarTabletDashboard(isDark: Boolean) {
+private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
     val context = LocalContext.current
     val settingsStore = remember { CarSettingsStore.get(context) }
     val settings by settingsStore.settings.collectAsState()
@@ -207,8 +192,8 @@ private fun CarTabletDashboard(isDark: Boolean) {
                             " • ${serverState.phoneBatteryPct}%${if (serverState.phoneCharging) "⚡" else ""}"
                         } else ""
                         Text(
-                            text = if (serverState.handshakeVerified) "BYD NOTIFY v2.0$bat" else "BYD NOTIFY v2.0",
-                            fontSize = 21.sp,
+                            text = if (serverState.handshakeVerified) "BYD NOTIFY • ${settings.designSystem.shortName}$bat" else "BYD NOTIFY • ${settings.designSystem.shortName}",
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
@@ -330,12 +315,13 @@ private fun CarTabletDashboard(isDark: Boolean) {
         }
 
         // RIGHT PANE: Large Scrollable Notification Feed
-        val feedBg = if (isDark) Color(0xFF111827) else Color.White
+        val feedBg = tokens.colorScheme.surface
         Column(
             modifier = Modifier
                 .weight(0.55f)
                 .fillMaxHeight()
-                .background(feedBg, RoundedCornerShape(24.dp))
+                .background(feedBg, RoundedCornerShape(tokens.cardCorner))
+                .border(tokens.cardBorderWidth, tokens.cardBorderColor, RoundedCornerShape(tokens.cardCorner))
                 .padding(18.dp)
         ) {
             Text(
@@ -427,14 +413,42 @@ private fun CarTabletDashboard(isDark: Boolean) {
 @Composable
 private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
+    var otaStatus by remember { mutableStateOf("") }
+    var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var otaBusy by remember { mutableStateOf(false) }
+
+    val currentVer = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.1.0" }.getOrDefault("2.1.0")
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Banner, Theme & Backup Options", fontSize = 21.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("Theme, Banner & GitHub OTA (v$currentVer)", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text("UI Design System", fontWeight = FontWeight.Bold)
+                UiDesignSystem.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { ds ->
+                            val selected = settings.designSystem == ds
+                            Button(
+                                onClick = { store.setDesignSystem(ds) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(0xFF0284C7) else Color(0xFF334155)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(ds.shortName, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
                 Text("Banner Position (Avoid Waze Top Bar)", fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BannerPosition.entries.forEach { pos ->
@@ -482,6 +496,61 @@ private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onD
                 OptionToggleRow("Compact 1-Line Ticker (Nav-Safe)", settings.compactTicker) { store.setCompactTicker(it) }
                 OptionToggleRow("Floating Unread Mini-Bubble", settings.miniBubbleEnabled) { store.setMiniBubbleEnabled(it) }
                 OptionToggleRow("Subtle Category Chime", settings.chimeEnabled) { store.setChimeEnabled(it) }
+
+                Text("GitHub OTA Updates (hinzwifi/byd-bt-notify)", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = {
+                        tokenInput = it
+                        store.setGithubToken(it)
+                    },
+                    label = { Text("GitHub Token (only needed if repo is private)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        enabled = !otaBusy,
+                        onClick = {
+                            otaBusy = true
+                            otaStatus = "Checking GitHub..."
+                            scope.launch {
+                                val res = GitHubOtaUpdater.checkLatest(currentVer, tokenInput)
+                                otaBusy = false
+                                res.onSuccess { info ->
+                                    otaRelease = info
+                                    otaStatus = if (info.isNewer) "Update ready: ${info.tagName}" else "Up to date (${info.tagName})"
+                                }.onFailure { err ->
+                                    otaStatus = "Error: ${err.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Check OTA") }
+                    if (otaRelease?.isNewer == true) {
+                        Button(
+                            enabled = !otaBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                            onClick = {
+                                val info = otaRelease ?: return@Button
+                                otaBusy = true
+                                otaStatus = "Downloading ${info.tagName}..."
+                                scope.launch {
+                                    val res = GitHubOtaUpdater.downloadAndInstall(context, info, tokenInput)
+                                    otaBusy = false
+                                    otaStatus = res.fold(
+                                        onSuccess = { "Installer opened!" },
+                                        onFailure = { "Download failed: ${it.message}" }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Install ${otaRelease?.tagName}") }
+                    }
+                }
+                if (otaStatus.isNotBlank()) {
+                    Text(otaStatus, fontSize = 13.sp, color = Color(0xFF38BDF8))
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(

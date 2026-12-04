@@ -90,6 +90,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -103,15 +107,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val colors = darkColorScheme(
-                primary = Color(0xFF38BDF8),
-                onPrimary = Color(0xFF082F49),
-                secondary = Color(0xFF818CF8),
-                background = Color(0xFF0B1120),
-                surface = Color(0xFF111827),
-                surfaceVariant = Color(0xFF1E293B)
-            )
-            MaterialTheme(colorScheme = colors) {
+            val store = remember { AllowedAppsStore.get(this) }
+            val designSystem by store.designSystem.collectAsState()
+            val tokens = remember(designSystem) { PhoneUiStyleTokens.resolve(designSystem) }
+            MaterialTheme(colorScheme = tokens.colorScheme) {
                 PhoneDashboardScreen()
             }
         }
@@ -426,16 +425,43 @@ private fun PhoneDashboardScreen() {
 @Composable
 private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val redactOtp by store.redactOtp.collectAsState()
     val blockPromos by store.blockPromos.collectAsState()
     val vipCsv by store.vipSendersCsv.collectAsState()
+    val designSystem by store.designSystem.collectAsState()
+    val ghToken by store.githubToken.collectAsState()
     var vipInput by remember(vipCsv) { mutableStateOf(vipCsv) }
+    var tokenInput by remember(ghToken) { mutableStateOf(ghToken) }
+    var otaStatus by remember { mutableStateOf("") }
+    var otaRelease by remember { mutableStateOf<PhoneOtaReleaseInfo?>(null) }
+    var otaBusy by remember { mutableStateOf(false) }
+
+    val currentVer = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.1.0" }.getOrDefault("2.1.0")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Smart Filters & Config Backup") },
+        title = { Text("Theme, Filters & OTA (v$currentVer)") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("UI Design System", fontWeight = FontWeight.SemiBold)
+                PhoneUiDesignSystem.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pair.forEach { ds ->
+                            FilterChip(
+                                selected = designSystem == ds,
+                                onClick = { store.setDesignSystem(ds) },
+                                label = { Text(ds.displayName.substringBefore(" ("), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto-Redact OTP Codes", fontWeight = FontWeight.SemiBold)
@@ -461,6 +487,58 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = {
+                        tokenInput = it
+                        store.setGithubToken(it)
+                    },
+                    label = { Text("GitHub Token (if repo is private)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        enabled = !otaBusy,
+                        onClick = {
+                            otaBusy = true
+                            otaStatus = "Checking GitHub..."
+                            scope.launch {
+                                val res = PhoneGitHubOtaUpdater.checkLatest(currentVer, tokenInput)
+                                otaBusy = false
+                                res.onSuccess { info ->
+                                    otaRelease = info
+                                    otaStatus = if (info.isNewer) "Update ready: ${info.tagName}" else "Up to date (${info.tagName})"
+                                }.onFailure { err ->
+                                    otaStatus = "Error: ${err.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Check OTA") }
+                    if (otaRelease?.isNewer == true) {
+                        Button(
+                            enabled = !otaBusy,
+                            onClick = {
+                                val info = otaRelease ?: return@Button
+                                otaBusy = true
+                                otaStatus = "Downloading..."
+                                scope.launch {
+                                    val res = PhoneGitHubOtaUpdater.downloadAndInstall(context, info, tokenInput)
+                                    otaBusy = false
+                                    otaStatus = res.fold(
+                                        onSuccess = { "Installer opened!" },
+                                        onFailure = { "Error: ${it.message}" }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Install") }
+                    }
+                }
+                if (otaStatus.isNotBlank()) {
+                    Text(otaStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {

@@ -233,8 +233,9 @@ class HeadsUpOverlayManager(
         }
 
         val compact = settings.compactTicker || entries.size >= 2
+        val tokens = UiStyleTokens.resolve(settings.designSystem, isDark)
         entries.forEachIndexed { idx, entry ->
-            val card = buildCardView(entry, compact, settings.compactTicker, isDark)
+            val card = buildCardView(entry, compact, settings.compactTicker, isDark, tokens)
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -288,19 +289,19 @@ class HeadsUpOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildCardView(entry: BannerEntry, compact: Boolean, tickerOnly: Boolean, isDark: Boolean): View {
+    private fun buildCardView(entry: BannerEntry, compact: Boolean, tickerOnly: Boolean, isDark: Boolean, tokens: DesignTokens): View {
         val packet = entry.packet
-        val accentColor = runCatching { Color.parseColor(packet.accentHex) }.getOrDefault(Color.parseColor("#38BDF8"))
-        val bgColor = Color.parseColor(if (isDark) "#F50F172A" else "#F7FFFFFF")
-        val titleColor = if (isDark) Color.WHITE else Color.parseColor("#0F172A")
-        val bodyColor = if (isDark) Color.parseColor("#E2E8F0") else Color.parseColor("#334155")
+        val accentColor = runCatching { Color.parseColor(packet.accentHex) }.getOrDefault(Color.parseColor(tokens.accentHex))
+        val bgColor = Color.parseColor(tokens.bannerBgHex)
+        val titleColor = Color.parseColor(tokens.bannerTitleHex)
+        val bodyColor = Color.parseColor(tokens.bannerBodyHex)
 
         val root = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(if (tickerOnly) 10 else if (compact) 12 else 16), dp(18), dp(if (tickerOnly) 10 else if (compact) 12 else 16))
             background = GradientDrawable().apply {
                 setColor(bgColor)
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(tokens.bannerCornerDp).toFloat()
                 setStroke(dp(if (packet.isCall) 3 else 2), accentColor)
             }
             elevation = dp(10).toFloat()
