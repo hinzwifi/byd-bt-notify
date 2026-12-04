@@ -4,45 +4,134 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.util.Calendar
+
+enum class BannerPosition { TOP_CENTER, TOP_LEFT, TOP_RIGHT }
+enum class CarThemeMode { AUTO, DARK, LIGHT }
 
 data class CarSettings(
     val bannerEnabled: Boolean = true,
     val ttsEnabled: Boolean = true,
-    val privacyMode: Boolean = false
-)
+    val privacyMode: Boolean = false,
+    val compactTicker: Boolean = false,
+    val miniBubbleEnabled: Boolean = true,
+    val chimeEnabled: Boolean = true,
+    val bannerPosition: BannerPosition = BannerPosition.TOP_CENTER,
+    val bannerDurationSec: Int = 9,
+    val themeMode: CarThemeMode = CarThemeMode.AUTO,
+    val dndUntilMs: Long = 0L
+) {
+    fun isDarkNow(): Boolean = when (themeMode) {
+        CarThemeMode.DARK -> true
+        CarThemeMode.LIGHT -> false
+        CarThemeMode.AUTO -> {
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            hour < 6 || hour >= 18
+        }
+    }
+}
 
 class CarSettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _settings = MutableStateFlow(
-        CarSettings(
-            bannerEnabled = prefs.getBoolean(KEY_BANNER, true),
-            ttsEnabled = prefs.getBoolean(KEY_TTS, true),
-            privacyMode = prefs.getBoolean(KEY_PRIVACY, false)
-        )
-    )
+    private val _settings = MutableStateFlow(load())
     val settings: StateFlow<CarSettings> = _settings.asStateFlow()
 
-    fun setBannerEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BANNER, enabled).apply()
-        _settings.value = _settings.value.copy(bannerEnabled = enabled)
+    private fun load(): CarSettings {
+        val pos = runCatching {
+            BannerPosition.valueOf(prefs.getString(KEY_POS, BannerPosition.TOP_CENTER.name) ?: BannerPosition.TOP_CENTER.name)
+        }.getOrDefault(BannerPosition.TOP_CENTER)
+        val theme = runCatching {
+            CarThemeMode.valueOf(prefs.getString(KEY_THEME, CarThemeMode.AUTO.name) ?: CarThemeMode.AUTO.name)
+        }.getOrDefault(CarThemeMode.AUTO)
+        return CarSettings(
+            bannerEnabled = prefs.getBoolean(KEY_BANNER, true),
+            ttsEnabled = prefs.getBoolean(KEY_TTS, true),
+            privacyMode = prefs.getBoolean(KEY_PRIVACY, false),
+            compactTicker = prefs.getBoolean(KEY_COMPACT, false),
+            miniBubbleEnabled = prefs.getBoolean(KEY_BUBBLE, true),
+            chimeEnabled = prefs.getBoolean(KEY_CHIME, true),
+            bannerPosition = pos,
+            bannerDurationSec = prefs.getInt(KEY_DURATION, 9),
+            themeMode = theme,
+            dndUntilMs = prefs.getLong(KEY_DND, 0L)
+        )
     }
 
-    fun setTtsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_TTS, enabled).apply()
-        _settings.value = _settings.value.copy(ttsEnabled = enabled)
+    fun update(transform: (CarSettings) -> CarSettings) {
+        val next = transform(_settings.value)
+        prefs.edit()
+            .putBoolean(KEY_BANNER, next.bannerEnabled)
+            .putBoolean(KEY_TTS, next.ttsEnabled)
+            .putBoolean(KEY_PRIVACY, next.privacyMode)
+            .putBoolean(KEY_COMPACT, next.compactTicker)
+            .putBoolean(KEY_BUBBLE, next.miniBubbleEnabled)
+            .putBoolean(KEY_CHIME, next.chimeEnabled)
+            .putString(KEY_POS, next.bannerPosition.name)
+            .putInt(KEY_DURATION, next.bannerDurationSec)
+            .putString(KEY_THEME, next.themeMode.name)
+            .putLong(KEY_DND, next.dndUntilMs)
+            .apply()
+        _settings.value = next
     }
 
-    fun setPrivacyMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_PRIVACY, enabled).apply()
-        _settings.value = _settings.value.copy(privacyMode = enabled)
+    fun setBannerEnabled(v: Boolean) = update { it.copy(bannerEnabled = v) }
+    fun setTtsEnabled(v: Boolean) = update { it.copy(ttsEnabled = v) }
+    fun setPrivacyMode(v: Boolean) = update { it.copy(privacyMode = v) }
+    fun setCompactTicker(v: Boolean) = update { it.copy(compactTicker = v) }
+    fun setMiniBubbleEnabled(v: Boolean) = update { it.copy(miniBubbleEnabled = v) }
+    fun setChimeEnabled(v: Boolean) = update { it.copy(chimeEnabled = v) }
+    fun setBannerPosition(v: BannerPosition) = update { it.copy(bannerPosition = v) }
+    fun setBannerDurationSec(v: Int) = update { it.copy(bannerDurationSec = v) }
+    fun setThemeMode(v: CarThemeMode) = update { it.copy(themeMode = v) }
+    fun setDndUntilMs(v: Long) = update { it.copy(dndUntilMs = v) }
+
+    fun exportJson(): String {
+        val s = _settings.value
+        return JSONObject().apply {
+            put("banner", s.bannerEnabled)
+            put("tts", s.ttsEnabled)
+            put("privacy", s.privacyMode)
+            put("compact", s.compactTicker)
+            put("bubble", s.miniBubbleEnabled)
+            put("chime", s.chimeEnabled)
+            put("pos", s.bannerPosition.name)
+            put("dur", s.bannerDurationSec)
+            put("theme", s.themeMode.name)
+        }.toString(2)
     }
+
+    fun importJson(raw: String): Boolean = runCatching {
+        val o = JSONObject(raw)
+        update {
+            it.copy(
+                bannerEnabled = o.optBoolean("banner", it.bannerEnabled),
+                ttsEnabled = o.optBoolean("tts", it.ttsEnabled),
+                privacyMode = o.optBoolean("privacy", it.privacyMode),
+                compactTicker = o.optBoolean("compact", it.compactTicker),
+                miniBubbleEnabled = o.optBoolean("bubble", it.miniBubbleEnabled),
+                chimeEnabled = o.optBoolean("chime", it.chimeEnabled),
+                bannerPosition = runCatching { BannerPosition.valueOf(o.optString("pos", it.bannerPosition.name)) }.getOrDefault(it.bannerPosition),
+                bannerDurationSec = o.optInt("dur", it.bannerDurationSec),
+                themeMode = runCatching { CarThemeMode.valueOf(o.optString("theme", it.themeMode.name)) }.getOrDefault(it.themeMode)
+            )
+        }
+        true
+    }.getOrDefault(false)
 
     companion object {
         private const val PREFS_NAME = "byd_bt_notify_car"
         private const val KEY_BANNER = "banner_enabled"
         private const val KEY_TTS = "tts_enabled"
         private const val KEY_PRIVACY = "privacy_mode"
+        private const val KEY_COMPACT = "compact_ticker"
+        private const val KEY_BUBBLE = "mini_bubble"
+        private const val KEY_CHIME = "chime_enabled"
+        private const val KEY_POS = "banner_pos"
+        private const val KEY_DURATION = "banner_dur"
+        private const val KEY_THEME = "theme_mode"
+        private const val KEY_DND = "dnd_until"
 
         @Volatile
         private var instance: CarSettingsStore? = null

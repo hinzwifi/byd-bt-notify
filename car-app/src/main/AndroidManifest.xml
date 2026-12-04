@@ -29,17 +29,45 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".VoiceReplyActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".BtServerService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".OverDriveBridgeService"
+            android:exported="false"
+            android:label="BYD OverDrive Alert Bridge"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".BootStartReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".BydNotifyWidgetProvider"
+            android:exported="true"
+            android:label="BYD Notify Status">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/byd_notify_widget_info" />
         </receiver>
 
     </application>

@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -38,12 +41,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +62,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -114,14 +124,18 @@ private fun PhoneDashboardScreen() {
     val context = LocalContext.current
     val store = remember { AllowedAppsStore.get(context) }
     val allowedPackages by store.allowedPackages.collectAsState()
+    val privatePackages by store.privatePackages.collectAsState()
+    val silentTtsPackages by store.silentTtsPackages.collectAsState()
     val targetAddress by store.targetDeviceAddress.collectAsState()
     val targetName by store.targetDeviceName.collectAsState()
+    val dndUntilMs by store.dndUntilMs.collectAsState()
     val btState by BtClientManager.state.collectAsState()
 
     var hasBtPermission by remember { mutableStateOf(checkBtPermissions(context)) }
     var hasNotifAccess by remember { mutableStateOf(checkNotifListenerEnabled(context)) }
     var ignoringBattery by remember { mutableStateOf(checkBatteryIgnored(context)) }
     var showDevicePicker by remember { mutableStateOf(false) }
+    var showRulesDialog by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var showSelectedOnly by remember { mutableStateOf(false) }
@@ -161,21 +175,19 @@ private fun PhoneDashboardScreen() {
             TopAppBar(
                 title = {
                     Column {
-                        Text("BYD Notify", fontWeight = FontWeight.Bold)
+                        Text("BYD Notify v2.0", fontWeight = FontWeight.Bold)
+                        val dndActive = dndUntilMs > System.currentTimeMillis()
                         Text(
-                            "Phone Forwarder • ${allowedPackages.size} apps selected",
+                            if (dndActive) "DND ACTIVE (VIPs only) • ${allowedPackages.size} apps"
+                            else "${allowedPackages.size} apps • Tap 🔒 for per-app privacy",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (dndActive) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        hasBtPermission = checkBtPermissions(context)
-                        hasNotifAccess = checkNotifListenerEnabled(context)
-                        ignoringBattery = checkBatteryIgnored(context)
-                    }) {
-                        Text("Refresh")
+                    IconButton(onClick = { showRulesDialog = true }) {
+                        Icon(Icons.Default.Tune, contentDescription = "Filters & Backup")
                     }
                 }
             )
@@ -186,50 +198,42 @@ private fun PhoneDashboardScreen() {
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Connection status card
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = when (btState.status) {
-                        BtConnectionStatus.CONNECTED -> Color(0xFF064E3B)
-                        BtConnectionStatus.CONNECTING -> Color(0xFF1E3A8A)
-                        BtConnectionStatus.DISCONNECTED -> MaterialTheme.colorScheme.surfaceVariant
+                    containerColor = when {
+                        btState.handshakeVerified -> Color(0xFF064E3B)
+                        btState.status == BtConnectionStatus.CONNECTING -> Color(0xFF1E3A8A)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                 ),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.DirectionsCar,
-                            contentDescription = null,
-                            tint = Color.White
-                        )
+                        Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = when (btState.status) {
-                                    BtConnectionStatus.CONNECTED -> "Connected to Car"
-                                    BtConnectionStatus.CONNECTING -> "Connecting..."
-                                    BtConnectionStatus.DISCONNECTED -> "Not Connected"
+                                text = when {
+                                    btState.handshakeVerified -> "Connected & Verified"
+                                    btState.status == BtConnectionStatus.CONNECTING -> "Connecting..."
+                                    else -> "Not Connected"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                             Text(
-                                text = btState.detail,
+                                text = if (btState.queuedCount > 0) "${btState.detail} • ${btState.queuedCount} queued" else btState.detail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
                         }
                         if (btState.sentCount > 0) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
+                            Surface(color = Color.Black.copy(alpha = 0.25f), shape = RoundedCornerShape(12.dp)) {
                                 Text(
                                     "Sent: ${btState.sentCount}",
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -240,7 +244,7 @@ private fun PhoneDashboardScreen() {
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
@@ -269,7 +273,7 @@ private fun PhoneDashboardScreen() {
                             },
                             enabled = btState.status == BtConnectionStatus.CONNECTED
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Test")
                         }
@@ -277,17 +281,13 @@ private fun PhoneDashboardScreen() {
                 }
             }
 
-            // Permissions checklist (only shows items still needed)
             if (!hasBtPermission || !hasNotifAccess || !ignoringBattery) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Required Setup (No Root)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         if (!hasBtPermission) {
                             SetupRow("Bluetooth & Notification Permissions", "Grant") {
@@ -301,85 +301,102 @@ private fun PhoneDashboardScreen() {
                         }
                         if (!ignoringBattery) {
                             SetupRow("Disable Battery Saver (for HyperOS)", "Allow") {
-                                val intent = Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
                                 )
-                                context.startActivity(intent)
                             }
                         }
                     }
                 }
             }
 
-            // Search + filter bar
+            // Search + PH Essentials Preset + Filter
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search apps to forward...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search apps to forward...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                )
                 FilterChip(
                     selected = showSelectedOnly,
                     onClick = { showSelectedOnly = !showSelectedOnly },
                     label = { Text("Selected (${allowedPackages.size})") }
                 )
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        val count = store.applyPhEssentialsPreset(installedApps.map { it.packageName }.toSet())
+                        Toast.makeText(context, "Enabled $count PH Essential apps!", Toast.LENGTH_SHORT).show()
+                    },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("PH Essentials") }
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    hasBtPermission = checkBtPermissions(context)
+                    hasNotifAccess = checkNotifListenerEnabled(context)
+                    ignoringBattery = checkBatteryIgnored(context)
+                }) { Text("Refresh") }
             }
 
-            // App list
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(filteredApps, key = { it.packageName }) { app ->
                     val checked = allowedPackages.contains(app.packageName)
+                    val isPriv = privatePackages.contains(app.packageName)
+                    val isMutedTts = silentTtsPackages.contains(app.packageName)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { store.setAllowed(app.packageName, !checked) }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (app.icon != null) {
-                            Image(
-                                bitmap = app.icon,
-                                contentDescription = app.label,
-                                modifier = Modifier.size(40.dp)
-                            )
+                            Image(bitmap = app.icon, contentDescription = app.label, modifier = Modifier.size(38.dp))
                         } else {
-                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.NotificationsActive, contentDescription = null)
                             }
                         }
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                app.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                app.packageName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Switch(
-                            checked = checked,
-                            onCheckedChange = { store.setAllowed(app.packageName, it) }
-                        )
+                        if (checked) {
+                            IconButton(onClick = { store.togglePrivate(app.packageName) }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = if (isPriv) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = "Per-app Privacy",
+                                    tint = if (isPriv) Color(0xFFA78BFA) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(onClick = { store.toggleSilentTts(app.packageName) }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = if (isMutedTts) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "Per-app TTS",
+                                    tint = if (isMutedTts) Color(0xFFF87171) else Color(0xFF34D399),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Switch(checked = checked, onCheckedChange = { store.setAllowed(app.packageName, it) })
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 }
@@ -400,14 +417,78 @@ private fun PhoneDashboardScreen() {
             onDismiss = { showDevicePicker = false }
         )
     }
+
+    if (showRulesDialog) {
+        SmartRulesAndBackupDialog(store = store, onDismiss = { showRulesDialog = false })
+    }
+}
+
+@Composable
+private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val redactOtp by store.redactOtp.collectAsState()
+    val blockPromos by store.blockPromos.collectAsState()
+    val vipCsv by store.vipSendersCsv.collectAsState()
+    var vipInput by remember(vipCsv) { mutableStateOf(vipCsv) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Smart Filters & Config Backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Auto-Redact OTP Codes", fontWeight = FontWeight.SemiBold)
+                        Text("Masks 4–8 digit verification codes", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = redactOtp, onCheckedChange = { store.setRedactOtp(it) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Block Promo / Sale Spam", fontWeight = FontWeight.SemiBold)
+                        Text("Skips vouchers & flash sales", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = blockPromos, onCheckedChange = { store.setBlockPromos(it) })
+                }
+                OutlinedTextField(
+                    value = vipInput,
+                    onValueChange = {
+                        vipInput = it
+                        store.setVipSendersCsv(it)
+                    },
+                    label = { Text("VIP Senders (bypass DND)") },
+                    placeholder = { Text("Mom, Dad, Wife") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("BYDNotifyConfig", store.exportConfigJson()))
+                            Toast.makeText(context, "Config JSON copied to clipboard!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Export JSON") }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                            val ok = store.importConfigJson(clip)
+                            Toast.makeText(context, if (ok) "Config imported!" else "Invalid JSON in clipboard", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Import JSON") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
 }
 
 @Composable
 private fun SetupRow(label: String, actionText: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -464,9 +545,7 @@ private fun PairedDevicePickerDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 

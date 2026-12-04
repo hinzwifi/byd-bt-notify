@@ -1,4 +1,4 @@
-name: Build Phone & Car APKs
+name: Test & Build Phone + Car APKs
 
 on:
   push:
@@ -21,19 +21,19 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APKs
+      - name: Run Unit Tests & Build R8-Shrunk Release APKs
         run: |
           chmod +x gradlew
-          ./gradlew :phone-app:assembleDebug :car-app:assembleDebug --no-daemon
+          ./gradlew :shared:test :phone-app:assembleRelease :car-app:assembleRelease --no-daemon
 
-      - name: Upload Phone APK
+      - name: Upload Phone Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: phone-app-debug
-          path: phone-app/build/outputs/apk/debug/phone-app-debug.apk
+          name: phone-app-release
+          path: phone-app/build/outputs/apk/release/phone-app-release.apk
 
-      - name: Upload Car DiLink APK
+      - name: Upload Car DiLink Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: car-app-debug
-          path: car-app/build/outputs/apk/debug/car-app-debug.apk
+          name: car-app-release
+          path: car-app/build/outputs/apk/release/car-app-release.apk

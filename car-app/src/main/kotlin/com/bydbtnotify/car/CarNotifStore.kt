@@ -17,6 +17,8 @@ data class CarServerUiState(
     val detail: String = "Starting Bluetooth receiver...",
     val peerName: String = "",
     val peerAppCount: Int = 0,
+    val phoneBatteryPct: Int = -1,
+    val phoneCharging: Boolean = false,
     val lastHeartbeatMs: Long = 0L
 )
 
@@ -29,12 +31,17 @@ object CarNotifStore {
     private val _history = MutableStateFlow<List<NotifPacket>>(emptyList())
     val history: StateFlow<List<NotifPacket>> = _history.asStateFlow()
 
+    private val _unreadCount = MutableStateFlow(0)
+    val unreadCount: StateFlow<Int> = _unreadCount.asStateFlow()
+
     fun updateServerState(
         status: ServerStatus,
         detail: String,
         peerName: String = "",
         handshakeVerified: Boolean = false,
         peerAppCount: Int = 0,
+        phoneBatteryPct: Int = -1,
+        phoneCharging: Boolean = false,
         lastHeartbeatMs: Long = 0L
     ) {
         _serverState.value = CarServerUiState(
@@ -43,12 +50,19 @@ object CarNotifStore {
             detail = detail,
             peerName = peerName,
             peerAppCount = peerAppCount,
+            phoneBatteryPct = phoneBatteryPct,
+            phoneCharging = phoneCharging,
             lastHeartbeatMs = lastHeartbeatMs
         )
     }
 
-    fun markHeartbeat() {
-        _serverState.value = _serverState.value.copy(lastHeartbeatMs = System.currentTimeMillis())
+    fun updateHeartbeat(batteryPct: Int, charging: Boolean) {
+        val cur = _serverState.value
+        _serverState.value = cur.copy(
+            phoneBatteryPct = if (batteryPct >= 0) batteryPct else cur.phoneBatteryPct,
+            phoneCharging = if (batteryPct >= 0) charging else cur.phoneCharging,
+            lastHeartbeatMs = System.currentTimeMillis()
+        )
     }
 
     fun addNotification(packet: NotifPacket) {
@@ -61,9 +75,15 @@ object CarNotifStore {
             }
         }
         _history.value = updated
+        _unreadCount.value = _unreadCount.value + 1
+    }
+
+    fun markAllRead() {
+        _unreadCount.value = 0
     }
 
     fun clearHistory() {
         _history.value = emptyList()
+        _unreadCount.value = 0
     }
 }

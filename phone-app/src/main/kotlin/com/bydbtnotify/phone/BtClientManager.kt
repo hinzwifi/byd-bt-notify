@@ -1,11 +1,17 @@
 package com.bydbtnotify.phone
 
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import com.bydbtnotify.shared.BtProtocol
 import com.bydbtnotify.shared.NotifPacket
 import kotlinx.coroutines.CoroutineScope
@@ -34,13 +40,20 @@ data class BtClientUiState(
     val status: BtConnectionStatus = BtConnectionStatus.DISCONNECTED,
     val handshakeVerified: Boolean = false,
     val rttMs: Long? = null,
+    val queuedCount: Int = 0,
     val detail: String = "Select your BYD Bluetooth device",
     val sentCount: Int = 0
 )
 
 object BtClientManager {
+    private const val MAX_OFFLINE_QUEUE = 5
+    private const val QUEUE_TTL_MS = 120_000L
+    private const val CAR_ALERT_CHANNEL = "byd_car_alerts"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Any()
+    private val queueLock = Any()
+    private val offlineQueue = ArrayDeque<NotifPacket>(MAX_OFFLINE_QUEUE)
 
     private val _state = MutableStateFlow(BtClientUiState())
     val state: StateFlow<BtClientUiState> = _state.asStateFlow()
@@ -140,11 +153,14 @@ object BtClientManager {
                 output = bos
             }
 
-            // Send HELLO handshake immediately
             val allowedCount = AllowedAppsStore.get(appContext).allowedPackages.value.size
             val phoneModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val (batPct, charging) = readBatteryStatus(appContext)
             val helloSentAt = System.currentTimeMillis()
-            sendPacketInternal(NotifPacket.hello(phoneModel, allowedCount), countAsNotif = false)
+            sendPacketInternal(
+                NotifPacket.hello(phoneModel, allowedCount, batPct, charging),
+                countAsNotif = false
+            )
 
             _state.value = _state.value.copy(
                 status = BtConnectionStatus.CONNECTING,
@@ -152,12 +168,14 @@ object BtClientManager {
                 detail = "Handshaking with $displayName..."
             )
 
-            // Start periodic heartbeat PING every 15s
             heartbeatJob?.cancel()
             heartbeatJob = scope.launch {
                 while (isActive) {
                     delay(15_000L)
-                    if (!sendPacketInternal(NotifPacket.ping(), countAsNotif = false)) break
+                    val (pct, chg) = readBatteryStatus(appContext)
+                    if (!sendPacketInternal(NotifPacket.ping(System.currentTimeMillis(), pct, chg), countAsNotif = false)) {
+                        break
+                    }
                 }
             }
 
@@ -175,6 +193,7 @@ object BtClientManager {
                                 rttMs = rtt,
                                 detail = "Handshake OK • $peer (${rtt} ms)"
                             )
+                            flushOfflineQueue()
                         }
                         BtProtocol.TYPE_PONG -> {
                             val rtt = (System.currentTimeMillis() - packet.timestamp).coerceIn(1L, 9999L)
@@ -187,6 +206,18 @@ object BtClientManager {
                         }
                         BtProtocol.TYPE_PING -> {
                             sendPacketInternal(NotifPacket.pong(packet.timestamp), countAsNotif = false)
+                        }
+                        BtProtocol.TYPE_REPLY -> {
+                            NotifForwarderService.executeReply(packet.notifKey, packet.text)
+                        }
+                        BtProtocol.TYPE_DISMISS -> {
+                            NotifForwarderService.executeDismiss(packet.notifKey)
+                        }
+                        BtProtocol.TYPE_DND -> {
+                            AllowedAppsStore.get(appContext).setDndUntilMs(packet.dndUntilMs)
+                        }
+                        BtProtocol.TYPE_CAR_ALERT -> {
+                            postLocalCarAlert(appContext, packet.title, packet.text)
                         }
                     }
                 }
@@ -215,7 +246,10 @@ object BtClientManager {
 
     fun sendNotification(packet: NotifPacket) {
         scope.launch {
-            sendPacketInternal(packet, countAsNotif = true)
+            val sent = sendPacketInternal(packet, countAsNotif = true)
+            if (!sent) {
+                enqueueOffline(packet)
+            }
         }
     }
 
@@ -223,13 +257,75 @@ object BtClientManager {
         val packet = NotifPacket(
             id = "test-${System.currentTimeMillis()}",
             type = BtProtocol.TYPE_NOTIFICATION,
-            packageName = "com.bydbtnotify.phone",
-            appName = "BYD Notify",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
             sender = "Xiaomi 17 Pro Max",
             title = "Xiaomi 17 Pro Max",
-            text = "Handshake verified! Bluetooth notification forwarding is live."
+            text = "v2.0 Handshake verified! Quick-reply, swipe, and battery telemetry active.",
+            canReply = true,
+            category = BtProtocol.CAT_CHAT,
+            accentHex = "#25D366"
         )
         sendNotification(packet)
+    }
+
+    private fun enqueueOffline(packet: NotifPacket) {
+        synchronized(queueLock) {
+            val now = System.currentTimeMillis()
+            while (offlineQueue.isNotEmpty() && (now - offlineQueue.first().timestamp) > QUEUE_TTL_MS) {
+                offlineQueue.removeFirst()
+            }
+            while (offlineQueue.size >= MAX_OFFLINE_QUEUE) {
+                offlineQueue.removeFirst()
+            }
+            offlineQueue.addLast(packet)
+            _state.value = _state.value.copy(queuedCount = offlineQueue.size)
+        }
+    }
+
+    private fun flushOfflineQueue() {
+        val pending = synchronized(queueLock) {
+            val now = System.currentTimeMillis()
+            val valid = offlineQueue.filter { (now - it.timestamp) <= QUEUE_TTL_MS }
+            offlineQueue.clear()
+            _state.value = _state.value.copy(queuedCount = 0)
+            valid
+        }
+        for (pkt in pending) {
+            sendPacketInternal(pkt, countAsNotif = true)
+        }
+    }
+
+    private fun readBatteryStatus(context: Context): Pair<Int, Boolean> {
+        return try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            pct to charging
+        } catch (_: Exception) {
+            -1 to false
+        }
+    }
+
+    private fun postLocalCarAlert(context: Context, title: String, text: String) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(CAR_ALERT_CHANNEL, "BYD Car / OverDrive Alerts", NotificationManager.IMPORTANCE_HIGH)
+            nm.createNotificationChannel(ch)
+            val notif = NotificationCompat.Builder(context, CAR_ALERT_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(title.ifBlank { "BYD OverDrive Alert" })
+                .setContentText(text.ifBlank { "Sentry / Motion event detected on car." })
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            nm.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+        } catch (_: Exception) {
+        }
     }
 
     private fun sendPacketInternal(packet: NotifPacket, countAsNotif: Boolean): Boolean {
