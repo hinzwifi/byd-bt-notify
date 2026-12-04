@@ -22,94 +22,215 @@ class HeadsUpOverlayManager(
     context: Context,
     private val onSpeakRequested: (NotifPacket) -> Unit
 ) {
+    private data class BannerEntry(
+        val groupKey: String,
+        var packet: NotifPacket,
+        var count: Int = 1,
+        var revealed: Boolean = false,
+        var expiresAtMs: Long = 0L
+    )
+
     private val appContext = context.applicationContext
     private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var currentView: View? = null
-    private var burstCount = 0
-    private var lastShownMs = 0L
-    private val dismissRunnable = Runnable { dismissInternal() }
+    private var containerView: LinearLayout? = null
+    private val entries = ArrayList<BannerEntry>()
+    private var overflowCount = 0
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val removed = entries.removeAll { it.expiresAtMs <= now }
+            if (entries.isEmpty()) {
+                overflowCount = 0
+                removeContainerInternal()
+            } else {
+                if (removed) renderStackInternal()
+                mainHandler.postDelayed(this, TICK_INTERVAL_MS)
+            }
+        }
+    }
 
     fun show(packet: NotifPacket, privacyMode: Boolean) {
         if (!Settings.canDrawOverlays(appContext)) return
         mainHandler.post {
             val now = System.currentTimeMillis()
-            if (currentView != null && (now - lastShownMs) < BURST_WINDOW_MS) {
-                burstCount++
+            val groupKey = "${packet.packageName}|${packet.title.ifBlank { packet.sender }}"
+
+            val existingIdx = entries.indexOfFirst { it.groupKey == groupKey }
+            if (existingIdx >= 0) {
+                // Same app + same conversation: collapse in-place & move to top!
+                val existing = entries.removeAt(existingIdx)
+                existing.packet = packet
+                existing.count += 1
+                existing.expiresAtMs = now + AUTO_DISMISS_MS
+                if (!privacyMode) existing.revealed = true
+                entries.add(0, existing)
             } else {
-                burstCount = 0
-            }
-            lastShownMs = now
-
-            dismissViewOnly()
-            val view = buildBannerView(packet, privacyMode, burstCount)
-            val widthPx = (appContext.resources.displayMetrics.widthPixels * 0.80f).toInt()
-                .coerceAtMost(dp(780))
-                .coerceAtLeast(dp(340))
-
-            val params = WindowManager.LayoutParams(
-                widthPx,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(24)
+                val entry = BannerEntry(
+                    groupKey = groupKey,
+                    packet = packet,
+                    count = 1,
+                    revealed = !privacyMode,
+                    expiresAtMs = now + AUTO_DISMISS_MS
+                )
+                entries.add(0, entry)
+                while (entries.size > MAX_VISIBLE_CARDS) {
+                    entries.removeAt(entries.lastIndex)
+                    overflowCount++
+                }
             }
 
-            try {
-                windowManager.addView(view, params)
-                currentView = view
-                mainHandler.postDelayed(dismissRunnable, AUTO_DISMISS_MS)
-            } catch (_: Exception) {
-                currentView = null
-            }
+            ensureContainerAttached()
+            renderStackInternal()
+            mainHandler.removeCallbacks(tickRunnable)
+            mainHandler.postDelayed(tickRunnable, TICK_INTERVAL_MS)
         }
     }
 
     fun dismiss() {
-        mainHandler.post { dismissInternal() }
+        mainHandler.post {
+            entries.clear()
+            overflowCount = 0
+            removeContainerInternal()
+        }
     }
 
-    private fun dismissInternal() {
-        burstCount = 0
-        dismissViewOnly()
+    private fun ensureContainerAttached() {
+        if (containerView != null) return
+        val container = LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val widthPx = (appContext.resources.displayMetrics.widthPixels * 0.76f).toInt()
+            .coerceAtMost(dp(760))
+            .coerceAtLeast(dp(340))
+
+        val params = WindowManager.LayoutParams(
+            widthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(20)
+        }
+
+        try {
+            windowManager.addView(container, params)
+            containerView = container
+        } catch (_: Exception) {
+            containerView = null
+        }
     }
 
-    private fun dismissViewOnly() {
-        mainHandler.removeCallbacks(dismissRunnable)
-        val view = currentView ?: return
-        currentView = null
+    private fun removeContainerInternal() {
+        mainHandler.removeCallbacks(tickRunnable)
+        val view = containerView ?: return
+        containerView = null
         try {
             windowManager.removeViewImmediate(view)
         } catch (_: Exception) {
         }
     }
 
-    private fun buildBannerView(packet: NotifPacket, privacyMode: Boolean, extraInBurst: Int): View {
-        var revealed = !privacyMode
+    private fun renderStackInternal() {
+        val container = containerView ?: return
+        container.removeAllViews()
 
-        val root = LinearLayout(appContext).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(20), dp(24), dp(20))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F20F172A"))
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(2), Color.parseColor("#38BDF8"))
-            }
-            elevation = dp(12).toFloat()
+        if (entries.isEmpty()) {
+            removeContainerInternal()
+            return
         }
 
+        // Top action bar when 2+ cards are stacked (easy 1-tap Dismiss All + overflow count)
+        if (entries.size > 1 || overflowCount > 0) {
+            val bar = LinearLayout(appContext).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#E61E293B"))
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), Color.parseColor("#475569"))
+                }
+            }
+
+            val totalShown = entries.size
+            val summaryText = if (overflowCount > 0) {
+                "$totalShown ACTIVE  •  +$overflowCount OLDER IN HISTORY"
+            } else {
+                "$totalShown ACTIVE NOTIFICATIONS"
+            }
+
+            val label = TextView(appContext).apply {
+                text = summaryText
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+
+            val dismissAllBtn = Button(appContext).apply {
+                text = "DISMISS ALL"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#DC2626"))
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(dp(20), dp(10), dp(20), dp(10))
+                minHeight = dp(44)
+                setOnClickListener { dismiss() }
+            }
+
+            bar.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            bar.addView(dismissAllBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+            val barLp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            container.addView(bar, barLp)
+        }
+
+        // Render each stacked card (newest on top, compact when 2+ stacked)
+        val compact = entries.size >= 2
+        entries.forEachIndexed { idx, entry ->
+            val card = buildCardView(entry, compact)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (idx < entries.lastIndex) bottomMargin = dp(10)
+            }
+            container.addView(card, lp)
+        }
+    }
+
+    private fun buildCardView(entry: BannerEntry, compact: Boolean): View {
+        val packet = entry.packet
+        val root = LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(if (compact) 14 else 18), dp(20), dp(if (compact) 14 else 18))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F50F172A"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(2), Color.parseColor(if (entry.count > 1) "#34D399" else "#38BDF8"))
+            }
+            elevation = dp(10).toFloat()
+        }
+
+        // Header row: App Name + Grouped Count Badge
         val appLabel = packet.appName.ifBlank { "Notification" }.uppercase()
-        val burstSuffix = if (extraInBurst > 0) "   •   +$extraInBurst MORE IN BURST" else ""
+        val countSuffix = if (entry.count > 1) "   •   ${entry.count} MESSAGES" else ""
         val appBadge = TextView(appContext).apply {
-            text = "$appLabel$burstSuffix"
-            setTextColor(if (extraInBurst > 0) Color.parseColor("#34D399") else Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            text = "$appLabel$countSuffix"
+            setTextColor(if (entry.count > 1) Color.parseColor("#34D399") else Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -125,79 +246,82 @@ class HeadsUpOverlayManager(
         val titleView = TextView(appContext).apply {
             text = headerLine
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compact) 20f else 22f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(4), 0, dp(6))
+            setPadding(0, dp(3), 0, dp(4))
         }
 
         val bodyView = TextView(appContext).apply {
-            text = if (revealed) {
+            text = if (entry.revealed) {
                 packet.text.ifBlank { "(No message body)" }
             } else {
-                "Privacy Mode ON — Tap here to reveal message"
+                "Privacy Mode ON — Tap card to reveal"
             }
-            setTextColor(if (revealed) Color.parseColor("#E2E8F0") else Color.parseColor("#FBBF24"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            maxLines = 3
+            setTextColor(if (entry.revealed) Color.parseColor("#E2E8F0") else Color.parseColor("#FBBF24"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compact) 17f else 19f)
+            maxLines = if (compact) 2 else 3
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, 0, dp(16))
+            setPadding(0, 0, 0, dp(12))
         }
 
         root.setOnClickListener {
-            if (!revealed) {
-                revealed = true
-                bodyView.text = packet.text.ifBlank { "(No message body)" }
-                bodyView.setTextColor(Color.parseColor("#E2E8F0"))
-                mainHandler.removeCallbacks(dismissRunnable)
-                mainHandler.postDelayed(dismissRunnable, REVEALED_DISMISS_MS)
+            if (!entry.revealed) {
+                entry.revealed = true
+                entry.expiresAtMs = System.currentTimeMillis() + REVEALED_DISMISS_MS
+                renderStackInternal()
             }
         }
 
+        // Action buttons: SPEAK + DISMISS
         val btnRow = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
 
         val speakBtn = Button(appContext).apply {
-            text = "READ ALOUD"
+            text = "SPEAK"
             setTextColor(Color.parseColor("#082F49"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#38BDF8"))
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(14).toFloat()
             }
-            setPadding(dp(24), dp(16), dp(24), dp(16))
-            minHeight = dp(60)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            minHeight = dp(52)
             setOnClickListener {
-                onSpeakRequested(packet)
-                mainHandler.removeCallbacks(dismissRunnable)
-                mainHandler.postDelayed(dismissRunnable, REVEALED_DISMISS_MS)
+                entry.expiresAtMs = System.currentTimeMillis() + REVEALED_DISMISS_MS
+                onSpeakRequested(entry.packet)
             }
         }
 
         val dismissBtn = Button(appContext).apply {
             text = "DISMISS"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#334155"))
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(14).toFloat()
             }
-            setPadding(dp(28), dp(16), dp(28), dp(16))
-            minHeight = dp(60)
-            setOnClickListener { dismissInternal() }
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            minHeight = dp(52)
+            setOnClickListener {
+                entries.remove(entry)
+                renderStackInternal()
+            }
         }
 
-        val lpSpeak = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { marginEnd = dp(12) }
-        val lpDismiss = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-
-        btnRow.addView(speakBtn, lpSpeak)
-        btnRow.addView(dismissBtn, lpDismiss)
+        btnRow.addView(
+            speakBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) }
+        )
+        btnRow.addView(
+            dismissBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
 
         root.addView(appBadge)
         root.addView(titleView)
@@ -215,8 +339,9 @@ class HeadsUpOverlayManager(
     }
 
     companion object {
-        private const val AUTO_DISMISS_MS = 8500L
-        private const val REVEALED_DISMISS_MS = 12000L
-        private const val BURST_WINDOW_MS = 7000L
+        private const val MAX_VISIBLE_CARDS = 3
+        private const val AUTO_DISMISS_MS = 9000L
+        private const val REVEALED_DISMISS_MS = 14000L
+        private const val TICK_INTERVAL_MS = 500L
     }
 }
