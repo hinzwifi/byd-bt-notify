@@ -30,8 +30,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
@@ -39,9 +42,9 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +109,7 @@ private fun CarTabletDashboard() {
 
     var hasOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasBtPerm by remember { mutableStateOf(hasCarBtPermission(context)) }
+    var showDebugDialog by remember { mutableStateOf(false) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -123,7 +128,6 @@ private fun CarTabletDashboard() {
         }
     }
 
-    // Tablet / BYD DiLink Landscape 2-Pane Layout with HUGE easy-to-press buttons
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -137,13 +141,13 @@ private fun CarTabletDashboard() {
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Connection status header card
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = when (serverState.status) {
-                        ServerStatus.CONNECTED -> Color(0xFF065F46)
-                        ServerStatus.LISTENING -> Color(0xFF1E3A8A)
-                        ServerStatus.STOPPED -> Color(0xFF334155)
+                    containerColor = when {
+                        serverState.handshakeVerified -> Color(0xFF065F46)
+                        serverState.status == ServerStatus.CONNECTED -> Color(0xFF0E7490)
+                        serverState.status == ServerStatus.LISTENING -> Color(0xFF1E3A8A)
+                        else -> Color(0xFF334155)
                     }
                 ),
                 shape = RoundedCornerShape(22.dp),
@@ -154,10 +158,10 @@ private fun CarTabletDashboard() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (serverState.status == ServerStatus.CONNECTED) {
-                            Icons.Default.BluetoothConnected
-                        } else {
-                            Icons.Default.BluetoothSearching
+                        imageVector = when {
+                            serverState.handshakeVerified -> Icons.Default.Verified
+                            serverState.status == ServerStatus.CONNECTED -> Icons.Default.BluetoothConnected
+                            else -> Icons.AutoMirrored.Filled.BluetoothSearching
                         },
                         contentDescription = null,
                         tint = Color.White,
@@ -166,15 +170,15 @@ private fun CarTabletDashboard() {
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(
-                            text = "BYD NOTIFY",
-                            fontSize = 24.sp,
+                            text = if (serverState.handshakeVerified) "BYD NOTIFY • VERIFIED" else "BYD NOTIFY",
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
                         Text(
                             text = serverState.detail,
-                            fontSize = 17.sp,
-                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 16.sp,
+                            color = Color.White.copy(alpha = 0.92f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -182,7 +186,6 @@ private fun CarTabletDashboard() {
                 }
             }
 
-            // Permission quick-fix button if Overlay is not yet granted
             if (!hasOverlay) {
                 BigActionButton(
                     title = "ALLOW FLOATING BANNER",
@@ -204,14 +207,13 @@ private fun CarTabletDashboard() {
                 BigActionButton(
                     title = "GRANT BLUETOOTH ACCESS",
                     subtitle = "Required to receive notifications",
-                    icon = Icons.Default.BluetoothSearching,
+                    icon = Icons.AutoMirrored.Filled.BluetoothSearching,
                     containerColor = Color(0xFFDC2626),
                     contentColor = Color.White,
                     onClick = { permLauncher.launch(requiredCarPermissions()) }
                 )
             }
 
-            // 3 HUGE TOGGLE BUTTONS (Banner, Voice TTS, Privacy Mode)
             BigToggleCard(
                 title = "FLOATING BANNER",
                 subtitle = if (settings.bannerEnabled) "ON — Pops up over any app" else "OFF — History list only",
@@ -227,7 +229,7 @@ private fun CarTabletDashboard() {
             BigToggleCard(
                 title = "VOICE READ-ALOUD",
                 subtitle = if (settings.ttsEnabled) "ON — Speaks incoming alerts" else "OFF — Silent mode",
-                icon = if (settings.ttsEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                icon = if (settings.ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                 enabled = settings.ttsEnabled,
                 activeColor = Color(0xFF059669),
                 onClick = { settingsStore.setTtsEnabled(!settings.ttsEnabled) }
@@ -235,7 +237,7 @@ private fun CarTabletDashboard() {
 
             BigToggleCard(
                 title = "PRIVACY MODE",
-                subtitle = if (settings.privacyMode) "ON — Hides text until tapped" else "OFF — Shows full message",
+                subtitle = if (settings.privacyMode) "ON — Sender shown, text hidden" else "OFF — Shows full message",
                 icon = if (settings.privacyMode) Icons.Default.Lock else Icons.Default.LockOpen,
                 enabled = settings.privacyMode,
                 activeColor = Color(0xFF7C3AED),
@@ -244,7 +246,6 @@ private fun CarTabletDashboard() {
 
             Spacer(Modifier.weight(1f))
 
-            // Bottom big utility buttons
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -252,29 +253,31 @@ private fun CarTabletDashboard() {
                 Button(
                     onClick = {
                         hasOverlay = Settings.canDrawOverlays(context)
-                        BtServerService.sendTest(context)
+                        showDebugDialog = true
                     },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.2f)
                         .height(68.dp),
                     shape = RoundedCornerShape(18.dp)
                 ) {
-                    Text("TEST ALERT", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("DEBUG / BURST", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
 
                 OutlinedButton(
                     onClick = {
-                        BtServerService.stopSpeaking(context)
+                        BtServerService.sendAction(context, BtServerService.ACTION_STOP_SPEAK)
                         CarNotifStore.clearHistory()
                     },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.8f)
                         .height(68.dp),
                     shape = RoundedCornerShape(18.dp)
                 ) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("CLEAR", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Text("CLEAR", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -313,7 +316,7 @@ private fun CarTabletDashboard() {
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Pick apps on your Xiaomi phone or tap TEST ALERT",
+                            "Tap DEBUG / BURST to test single alerts & notification storms",
                             fontSize = 17.sp,
                             color = Color(0xFF64748B)
                         )
@@ -334,6 +337,56 @@ private fun CarTabletDashboard() {
                 }
             }
         }
+    }
+
+    if (showDebugDialog) {
+        AlertDialog(
+            onDismissRequest = { showDebugDialog = false },
+            title = { Text("Debug & Stress-Test Scenarios", fontSize = 22.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DebugScenarioButton("SINGLE TEST ALERT (WhatsApp • Juan)", Color(0xFF0284C7)) {
+                        showDebugDialog = false
+                        BtServerService.sendAction(context, BtServerService.ACTION_TEST_BANNER)
+                    }
+                    DebugScenarioButton("SAME-APP BURST (5x Messenger Group)", Color(0xFF7C3AED)) {
+                        showDebugDialog = false
+                        BtServerService.sendAction(context, BtServerService.ACTION_BURST_SAME_APP)
+                    }
+                    DebugScenarioButton("MULTI-APP STORM (6x Mixed Apps)", Color(0xFF059669)) {
+                        showDebugDialog = false
+                        BtServerService.sendAction(context, BtServerService.ACTION_BURST_MULTI_APP)
+                    }
+                    DebugScenarioButton("SIMULATE PHONE HANDSHAKE", Color(0xFF0F766E)) {
+                        showDebugDialog = false
+                        BtServerService.sendAction(context, BtServerService.ACTION_SIMULATE_HANDSHAKE)
+                    }
+                    DebugScenarioButton("STOP VOICE & CANCEL BURST", Color(0xFFB91C1C)) {
+                        showDebugDialog = false
+                        BtServerService.sendAction(context, BtServerService.ACTION_STOP_SPEAK)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDebugDialog = false }) {
+                    Text("CLOSE", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DebugScenarioButton(label: String, color: Color, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(62.dp)
+    ) {
+        Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -417,6 +470,12 @@ private fun CarNotificationCard(
     val timeStr = remember(packet.timestamp) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(packet.timestamp))
     }
+    val sender = packet.sender.ifBlank { packet.title.ifBlank { packet.appName } }
+    val headerLine = if (packet.title.isNotBlank() && !packet.title.equals(sender, ignoreCase = true)) {
+        "$sender • ${packet.title}"
+    } else {
+        sender
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
@@ -444,7 +503,7 @@ private fun CarNotificationCard(
 
             Spacer(Modifier.height(4.dp))
             Text(
-                text = packet.title.ifBlank { packet.appName },
+                text = headerLine,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,

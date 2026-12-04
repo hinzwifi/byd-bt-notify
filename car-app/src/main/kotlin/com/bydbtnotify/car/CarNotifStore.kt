@@ -13,8 +13,11 @@ enum class ServerStatus {
 
 data class CarServerUiState(
     val status: ServerStatus = ServerStatus.STOPPED,
+    val handshakeVerified: Boolean = false,
     val detail: String = "Starting Bluetooth receiver...",
-    val peerName: String = ""
+    val peerName: String = "",
+    val peerAppCount: Int = 0,
+    val lastHeartbeatMs: Long = 0L
 )
 
 object CarNotifStore {
@@ -26,8 +29,26 @@ object CarNotifStore {
     private val _history = MutableStateFlow<List<NotifPacket>>(emptyList())
     val history: StateFlow<List<NotifPacket>> = _history.asStateFlow()
 
-    fun updateServerState(status: ServerStatus, detail: String, peerName: String = "") {
-        _serverState.value = CarServerUiState(status = status, detail = detail, peerName = peerName)
+    fun updateServerState(
+        status: ServerStatus,
+        detail: String,
+        peerName: String = "",
+        handshakeVerified: Boolean = false,
+        peerAppCount: Int = 0,
+        lastHeartbeatMs: Long = 0L
+    ) {
+        _serverState.value = CarServerUiState(
+            status = status,
+            handshakeVerified = handshakeVerified,
+            detail = detail,
+            peerName = peerName,
+            peerAppCount = peerAppCount,
+            lastHeartbeatMs = lastHeartbeatMs
+        )
+    }
+
+    fun markHeartbeat() {
+        _serverState.value = _serverState.value.copy(lastHeartbeatMs = System.currentTimeMillis())
     }
 
     fun addNotification(packet: NotifPacket) {

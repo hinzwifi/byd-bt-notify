@@ -27,15 +27,25 @@ class HeadsUpOverlayManager(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var currentView: View? = null
+    private var burstCount = 0
+    private var lastShownMs = 0L
     private val dismissRunnable = Runnable { dismissInternal() }
 
     fun show(packet: NotifPacket, privacyMode: Boolean) {
         if (!Settings.canDrawOverlays(appContext)) return
         mainHandler.post {
-            dismissInternal()
-            val view = buildBannerView(packet, privacyMode)
-            val widthPx = (appContext.resources.displayMetrics.widthPixels * 0.78f).toInt()
-                .coerceAtMost(dp(760))
+            val now = System.currentTimeMillis()
+            if (currentView != null && (now - lastShownMs) < BURST_WINDOW_MS) {
+                burstCount++
+            } else {
+                burstCount = 0
+            }
+            lastShownMs = now
+
+            dismissViewOnly()
+            val view = buildBannerView(packet, privacyMode, burstCount)
+            val widthPx = (appContext.resources.displayMetrics.widthPixels * 0.80f).toInt()
+                .coerceAtMost(dp(780))
                 .coerceAtLeast(dp(340))
 
             val params = WindowManager.LayoutParams(
@@ -66,6 +76,11 @@ class HeadsUpOverlayManager(
     }
 
     private fun dismissInternal() {
+        burstCount = 0
+        dismissViewOnly()
+    }
+
+    private fun dismissViewOnly() {
         mainHandler.removeCallbacks(dismissRunnable)
         val view = currentView ?: return
         currentView = null
@@ -75,32 +90,40 @@ class HeadsUpOverlayManager(
         }
     }
 
-    private fun buildBannerView(packet: NotifPacket, privacyMode: Boolean): View {
+    private fun buildBannerView(packet: NotifPacket, privacyMode: Boolean, extraInBurst: Int): View {
         var revealed = !privacyMode
 
         val root = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(20), dp(24), dp(20))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE0F172A"))
+                setColor(Color.parseColor("#F20F172A"))
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(2), Color.parseColor("#38BDF8"))
             }
             elevation = dp(12).toFloat()
         }
 
-        // Top row: App badge + Title
+        val appLabel = packet.appName.ifBlank { "Notification" }.uppercase()
+        val burstSuffix = if (extraInBurst > 0) "   •   +$extraInBurst MORE IN BURST" else ""
         val appBadge = TextView(appContext).apply {
-            text = packet.appName.ifBlank { "Notification" }.uppercase()
-            setTextColor(Color.parseColor("#38BDF8"))
+            text = "$appLabel$burstSuffix"
+            setTextColor(if (extraInBurst > 0) Color.parseColor("#34D399") else Color.parseColor("#38BDF8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
 
+        val sender = packet.sender.ifBlank { packet.title.ifBlank { packet.appName } }
+        val headerLine = if (packet.title.isNotBlank() && !packet.title.equals(sender, ignoreCase = true)) {
+            "$sender  •  ${packet.title}"
+        } else {
+            sender
+        }
+
         val titleView = TextView(appContext).apply {
-            text = packet.title.ifBlank { packet.appName }
+            text = headerLine
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
             typeface = Typeface.DEFAULT_BOLD
@@ -122,7 +145,6 @@ class HeadsUpOverlayManager(
             setPadding(0, 0, 0, dp(16))
         }
 
-        // Tap anywhere on card to reveal hidden message in privacy mode
         root.setOnClickListener {
             if (!revealed) {
                 revealed = true
@@ -133,7 +155,6 @@ class HeadsUpOverlayManager(
             }
         }
 
-        // Bottom row: HUGE tablet-sized buttons for easy driving taps
         val btnRow = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -171,17 +192,9 @@ class HeadsUpOverlayManager(
             setOnClickListener { dismissInternal() }
         }
 
-        val lpSpeak = LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply { marginEnd = dp(12) }
-
-        val lpDismiss = LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        )
+        val lpSpeak = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(12) }
+        val lpDismiss = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
 
         btnRow.addView(speakBtn, lpSpeak)
         btnRow.addView(dismissBtn, lpDismiss)
@@ -204,5 +217,6 @@ class HeadsUpOverlayManager(
     companion object {
         private const val AUTO_DISMISS_MS = 8500L
         private const val REVEALED_DISMISS_MS = 12000L
+        private const val BURST_WINDOW_MS = 7000L
     }
 }

@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.os.Build
 import com.bydbtnotify.shared.BtProtocol
 import com.bydbtnotify.shared.NotifPacket
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,8 @@ enum class BtConnectionStatus {
 
 data class BtClientUiState(
     val status: BtConnectionStatus = BtConnectionStatus.DISCONNECTED,
+    val handshakeVerified: Boolean = false,
+    val rttMs: Long? = null,
     val detail: String = "Select your BYD Bluetooth device",
     val sentCount: Int = 0
 )
@@ -49,6 +52,7 @@ object BtClientManager {
     private var output: BufferedOutputStream? = null
 
     private var connectionJob: Job? = null
+    private var heartbeatJob: Job? = null
     private val sentCounter = AtomicInteger(0)
 
     fun start(context: Context) {
@@ -64,6 +68,8 @@ object BtClientManager {
                 if (mac.isBlank()) {
                     _state.value = _state.value.copy(
                         status = BtConnectionStatus.DISCONNECTED,
+                        handshakeVerified = false,
+                        rttMs = null,
                         detail = "No car device selected"
                     )
                     delay(2000L)
@@ -75,13 +81,15 @@ object BtClientManager {
                 if (adapter == null || !adapter.isEnabled) {
                     _state.value = _state.value.copy(
                         status = BtConnectionStatus.DISCONNECTED,
+                        handshakeVerified = false,
+                        rttMs = null,
                         detail = "Bluetooth is turned off"
                     )
                     delay(3000L)
                     continue
                 }
 
-                val connected = tryConnectAndHold(adapter, mac, name)
+                val connected = tryConnectAndHold(appContext, adapter, mac, name)
                 backoffMs = if (connected) 2000L else (backoffMs * 2).coerceAtMost(15000L)
                 delay(backoffMs)
             }
@@ -94,19 +102,30 @@ object BtClientManager {
     }
 
     fun stop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         connectionJob?.cancel()
         connectionJob = null
         closeSocketQuietly()
         _state.value = _state.value.copy(
             status = BtConnectionStatus.DISCONNECTED,
+            handshakeVerified = false,
+            rttMs = null,
             detail = "Disconnected"
         )
     }
 
     @SuppressLint("MissingPermission")
-    private fun tryConnectAndHold(adapter: BluetoothAdapter, mac: String, displayName: String): Boolean {
+    private fun tryConnectAndHold(
+        appContext: Context,
+        adapter: BluetoothAdapter,
+        mac: String,
+        displayName: String
+    ): Boolean {
         _state.value = _state.value.copy(
             status = BtConnectionStatus.CONNECTING,
+            handshakeVerified = false,
+            rttMs = null,
             detail = "Connecting to $displayName..."
         )
         var localSocket: BluetoothSocket? = null
@@ -121,35 +140,75 @@ object BtClientManager {
                 output = bos
             }
 
+            // Send HELLO handshake immediately
+            val allowedCount = AllowedAppsStore.get(appContext).allowedPackages.value.size
+            val phoneModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val helloSentAt = System.currentTimeMillis()
+            sendPacketInternal(NotifPacket.hello(phoneModel, allowedCount), countAsNotif = false)
+
             _state.value = _state.value.copy(
-                status = BtConnectionStatus.CONNECTED,
-                detail = "Connected to $displayName"
+                status = BtConnectionStatus.CONNECTING,
+                handshakeVerified = false,
+                detail = "Handshaking with $displayName..."
             )
 
-            // Block reading until peer disconnects
+            // Start periodic heartbeat PING every 15s
+            heartbeatJob?.cancel()
+            heartbeatJob = scope.launch {
+                while (isActive) {
+                    delay(15_000L)
+                    if (!sendPacketInternal(NotifPacket.ping(), countAsNotif = false)) break
+                }
+            }
+
             BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
-                    val packet = NotifPacket.fromJsonLine(line)
-                    if (packet?.type == BtProtocol.TYPE_PING) {
-                        sendPacketInternal(NotifPacket.pong(), countAsNotif = false)
+                    val packet = NotifPacket.fromJsonLine(line) ?: continue
+                    when (packet.type) {
+                        BtProtocol.TYPE_HELLO_ACK -> {
+                            val rtt = (System.currentTimeMillis() - helloSentAt).coerceAtLeast(1L)
+                            val peer = packet.deviceName.ifBlank { displayName }
+                            _state.value = _state.value.copy(
+                                status = BtConnectionStatus.CONNECTED,
+                                handshakeVerified = true,
+                                rttMs = rtt,
+                                detail = "Handshake OK • $peer (${rtt} ms)"
+                            )
+                        }
+                        BtProtocol.TYPE_PONG -> {
+                            val rtt = (System.currentTimeMillis() - packet.timestamp).coerceIn(1L, 9999L)
+                            _state.value = _state.value.copy(
+                                status = BtConnectionStatus.CONNECTED,
+                                handshakeVerified = true,
+                                rttMs = rtt,
+                                detail = "Handshake OK • $displayName (${rtt} ms)"
+                            )
+                        }
+                        BtProtocol.TYPE_PING -> {
+                            sendPacketInternal(NotifPacket.pong(packet.timestamp), countAsNotif = false)
+                        }
                     }
                 }
             }
             true
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             _state.value = _state.value.copy(
                 status = BtConnectionStatus.DISCONNECTED,
+                handshakeVerified = false,
                 detail = "Grant Bluetooth permission"
             )
             false
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             _state.value = _state.value.copy(
                 status = BtConnectionStatus.DISCONNECTED,
+                handshakeVerified = false,
                 detail = "Waiting for $displayName (open Car app)"
             )
             false
         } finally {
+            heartbeatJob?.cancel()
+            heartbeatJob = null
             closeSocketQuietly(localSocket)
         }
     }
@@ -166,8 +225,9 @@ object BtClientManager {
             type = BtProtocol.TYPE_NOTIFICATION,
             packageName = "com.bydbtnotify.phone",
             appName = "BYD Notify",
+            sender = "Xiaomi 17 Pro Max",
             title = "Xiaomi 17 Pro Max",
-            text = "Bluetooth notification forwarding is working! Tap to dismiss or read aloud."
+            text = "Handshake verified! Bluetooth notification forwarding is live."
         )
         sendNotification(packet)
     }

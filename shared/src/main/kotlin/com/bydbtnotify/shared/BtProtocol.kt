@@ -6,6 +6,10 @@ object BtProtocol {
     const val SERVICE_NAME = "BydBtNotify"
     val SERVICE_UUID: UUID = UUID.fromString("8b4f2c10-6e9a-4d3b-9a71-5e2c8f4a1d09")
 
+    const val PROTOCOL_VERSION = 1
+
+    const val TYPE_HELLO = "hello"
+    const val TYPE_HELLO_ACK = "hello_ack"
     const val TYPE_NOTIFICATION = "notif"
     const val TYPE_PING = "ping"
     const val TYPE_PONG = "pong"
@@ -20,33 +24,54 @@ data class NotifPacket(
     val type: String = BtProtocol.TYPE_NOTIFICATION,
     val packageName: String = "",
     val appName: String = "",
+    val sender: String = "",
     val title: String = "",
     val text: String = "",
+    val deviceName: String = "",
+    val appCount: Int = 0,
     val timestamp: Long = System.currentTimeMillis()
 ) {
     fun toJsonLine(): String {
-        val sb = StringBuilder(256)
+        val sb = StringBuilder(320)
         sb.append('{')
         sb.append("\"id\":\"").append(escapeJson(id)).append("\",")
         sb.append("\"type\":\"").append(escapeJson(type)).append("\",")
         sb.append("\"pkg\":\"").append(escapeJson(packageName)).append("\",")
         sb.append("\"app\":\"").append(escapeJson(appName.take(80))).append("\",")
+        sb.append("\"sender\":\"").append(escapeJson(sender.take(100))).append("\",")
         sb.append("\"title\":\"").append(escapeJson(title.take(BtProtocol.MAX_TITLE_LENGTH))).append("\",")
         sb.append("\"text\":\"").append(escapeJson(text.take(BtProtocol.MAX_TEXT_LENGTH))).append("\",")
+        sb.append("\"dev\":\"").append(escapeJson(deviceName.take(80))).append("\",")
+        sb.append("\"apps\":").append(appCount).append(',')
         sb.append("\"ts\":").append(timestamp)
         sb.append("}\n")
         return sb.toString()
     }
 
     companion object {
-        fun ping(): NotifPacket = NotifPacket(
-            id = "ping-${System.currentTimeMillis()}",
-            type = BtProtocol.TYPE_PING
+        fun hello(deviceName: String, appCount: Int): NotifPacket = NotifPacket(
+            id = "hello-${System.currentTimeMillis()}",
+            type = BtProtocol.TYPE_HELLO,
+            deviceName = deviceName,
+            appCount = appCount
         )
 
-        fun pong(): NotifPacket = NotifPacket(
-            id = "pong-${System.currentTimeMillis()}",
-            type = BtProtocol.TYPE_PONG
+        fun helloAck(deviceName: String): NotifPacket = NotifPacket(
+            id = "ack-${System.currentTimeMillis()}",
+            type = BtProtocol.TYPE_HELLO_ACK,
+            deviceName = deviceName
+        )
+
+        fun ping(now: Long = System.currentTimeMillis()): NotifPacket = NotifPacket(
+            id = "ping-$now",
+            type = BtProtocol.TYPE_PING,
+            timestamp = now
+        )
+
+        fun pong(originalTimestamp: Long): NotifPacket = NotifPacket(
+            id = "pong-$originalTimestamp",
+            type = BtProtocol.TYPE_PONG,
+            timestamp = originalTimestamp
         )
 
         fun fromJsonLine(line: String): NotifPacket? {
@@ -59,16 +84,22 @@ data class NotifPacket(
             val id = map["id"] ?: System.currentTimeMillis().toString()
             val pkg = map["pkg"] ?: ""
             val app = map["app"] ?: ""
+            val sender = map["sender"] ?: ""
             val title = map["title"] ?: ""
             val text = map["text"] ?: ""
+            val dev = map["dev"] ?: ""
+            val apps = map["apps"]?.toIntOrNull() ?: 0
             val ts = map["ts"]?.toLongOrNull() ?: System.currentTimeMillis()
             return NotifPacket(
                 id = id,
                 type = type,
                 packageName = pkg,
                 appName = app,
+                sender = sender,
                 title = title,
                 text = text,
+                deviceName = dev,
+                appCount = apps,
                 timestamp = ts
             )
         }
@@ -93,9 +124,9 @@ data class NotifPacket(
         }
 
         private fun parseFlatJsonObject(json: String): Map<String, String>? {
-            val result = HashMap<String, String>(8)
-            var i = 1 // skip '{'
-            val n = json.length - 1 // exclude '}'
+            val result = HashMap<String, String>(12)
+            var i = 1
+            val n = json.length - 1
 
             fun skipWs() {
                 while (i < n && json[i].isWhitespace()) i++

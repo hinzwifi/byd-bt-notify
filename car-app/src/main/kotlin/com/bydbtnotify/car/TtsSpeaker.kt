@@ -8,6 +8,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.bydbtnotify.shared.NotifPacket
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
 
@@ -16,6 +17,7 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = TextToSpeech(appContext, this)
     private var ready = false
     private var focusRequest: AudioFocusRequest? = null
+    private val pendingCount = AtomicInteger(0)
 
     private val navAudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -29,11 +31,17 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    abandonAudioFocus()
+                    if (pendingCount.decrementAndGet() <= 0) {
+                        pendingCount.set(0)
+                        abandonAudioFocus()
+                    }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    abandonAudioFocus()
+                    if (pendingCount.decrementAndGet() <= 0) {
+                        pendingCount.set(0)
+                        abandonAudioFocus()
+                    }
                 }
             })
             ready = true
@@ -41,34 +49,43 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
     }
 
     fun speakNotification(packet: NotifPacket, privacyMode: Boolean, forceFull: Boolean = false) {
+        val sender = packet.sender.ifBlank { packet.title.ifBlank { packet.appName } }
         val spoken = if (privacyMode && !forceFull) {
-            val sender = packet.title.ifBlank { packet.appName }
-            "New notification from ${packet.appName}. $sender."
+            "New ${packet.appName} message from $sender."
         } else {
             buildString {
                 if (packet.appName.isNotBlank()) append(packet.appName).append(". ")
-                if (packet.title.isNotBlank() && !packet.title.equals(packet.appName, ignoreCase = true)) {
-                    append(packet.title).append(". ")
+                if (sender.isNotBlank() && !sender.equals(packet.appName, ignoreCase = true)) {
+                    append(sender).append(" says: ")
                 }
                 if (packet.text.isNotBlank()) append(packet.text)
             }
         }
-        speakText(spoken.trim())
+        speakText(spoken.trim(), interrupt = forceFull)
     }
 
-    fun speakText(text: String) {
+    fun speakText(text: String, interrupt: Boolean = false) {
         if (!ready || text.isBlank()) return
         requestAudioFocus()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "byd-notif-${System.currentTimeMillis()}")
+        val mode = if (interrupt || pendingCount.get() >= MAX_QUEUED_UTTERANCES) {
+            pendingCount.set(1)
+            TextToSpeech.QUEUE_FLUSH
+        } else {
+            pendingCount.incrementAndGet()
+            TextToSpeech.QUEUE_ADD
+        }
+        tts?.speak(text, mode, null, "byd-notif-${System.currentTimeMillis()}")
     }
 
     fun stopSpeaking() {
+        pendingCount.set(0)
         tts?.stop()
         abandonAudioFocus()
     }
 
     fun shutdown() {
         ready = false
+        pendingCount.set(0)
         try {
             tts?.stop()
             tts?.shutdown()
@@ -80,6 +97,7 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
 
     private fun requestAudioFocus() {
         val am = audioManager ?: return
+        if (focusRequest != null) return
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(navAudioAttributes)
             .setOnAudioFocusChangeListener { }
@@ -93,5 +111,9 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
         val req = focusRequest ?: return
         am.abandonAudioFocusRequest(req)
         focusRequest = null
+    }
+
+    companion object {
+        private const val MAX_QUEUED_UTTERANCES = 3
     }
 }
