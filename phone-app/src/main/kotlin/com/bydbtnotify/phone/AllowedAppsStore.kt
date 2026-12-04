@@ -1,6 +1,7 @@
 package com.bydbtnotify.phone
 
 import android.content.Context
+import com.bydbtnotify.shared.AccentPreset
 import com.bydbtnotify.shared.FilterConfig
 import com.bydbtnotify.shared.NotificationFilterEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,8 +50,12 @@ class AllowedAppsStore(context: Context) {
     )
     val designSystem: StateFlow<PhoneUiDesignSystem> = _designSystem.asStateFlow()
 
-    private val _githubToken = MutableStateFlow(prefs.getString(KEY_GH_TOKEN, "") ?: "")
-    val githubToken: StateFlow<String> = _githubToken.asStateFlow()
+    private val _accentPreset = MutableStateFlow(
+        runCatching {
+            AccentPreset.valueOf(prefs.getString(KEY_ACCENT, AccentPreset.OCEAN.name) ?: AccentPreset.OCEAN.name)
+        }.getOrDefault(AccentPreset.OCEAN)
+    )
+    val accentPreset: StateFlow<AccentPreset> = _accentPreset.asStateFlow()
 
     private fun loadSet(key: String): Set<String> =
         prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
@@ -128,9 +133,9 @@ class AllowedAppsStore(context: Context) {
         _designSystem.value = style
     }
 
-    fun setGithubToken(token: String) {
-        prefs.edit().putString(KEY_GH_TOKEN, token).apply()
-        _githubToken.value = token
+    fun setAccentPreset(accent: AccentPreset) {
+        prefs.edit().putString(KEY_ACCENT, accent.name).apply()
+        _accentPreset.value = accent
     }
 
     fun currentFilterConfig(): FilterConfig {
@@ -209,7 +214,7 @@ class AllowedAppsStore(context: Context) {
         private const val KEY_VIP_CSV = "vip_senders_csv"
         private const val KEY_DND_UNTIL = "dnd_until_ms"
         private const val KEY_DESIGN = "design_system"
-        private const val KEY_GH_TOKEN = "github_token"
+        private const val KEY_ACCENT = "accent_preset"
 
         @Volatile
         private var instance: AllowedAppsStore? = null

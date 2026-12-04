@@ -257,6 +257,20 @@ class BtServerService : Service() {
                     updateNotification("Listening for phone...")
 
                     val sock = srv.accept()
+                    val remoteMac = runCatching { sock.remoteDevice?.address.orEmpty() }.getOrDefault("")
+                    val settingsNow = CarSettingsStore.get(this@BtServerService).settings.value
+                    if (settingsNow.lockedPhoneMac.isNotBlank() &&
+                        !remoteMac.equals(settingsNow.lockedPhoneMac, ignoreCase = true)
+                    ) {
+                        // Anti-hijack: immediately drop unauthorized Bluetooth devices
+                        runCatching { sock.close() }
+                        CarNotifStore.updateServerState(
+                            ServerStatus.LISTENING,
+                            "Blocked unauthorized device ($remoteMac)"
+                        )
+                        continue
+                    }
+
                     synchronized(writeLock) {
                         clientSocket = sock
                         clientOutput = BufferedOutputStream(sock.outputStream)
@@ -265,7 +279,7 @@ class BtServerService : Service() {
                     serverSocket = null
 
                     val peerName = runCatching {
-                        sock.remoteDevice?.name ?: sock.remoteDevice?.address ?: "Phone"
+                        sock.remoteDevice?.name ?: remoteMac.ifBlank { "Phone" }
                     }.getOrDefault("Phone")
 
                     CarNotifStore.updateServerState(
@@ -274,7 +288,7 @@ class BtServerService : Service() {
                         peerName = peerName,
                         detail = "Connected to $peerName — awaiting handshake..."
                     )
-                    readClientLoop(sock, peerName)
+                    readClientLoop(sock, peerName, remoteMac)
                 } catch (_: SecurityException) {
                     CarNotifStore.updateServerState(ServerStatus.STOPPED, "Grant Bluetooth permission")
                     delay(4000L)
@@ -287,7 +301,7 @@ class BtServerService : Service() {
         }
     }
 
-    private fun readClientLoop(sock: BluetoothSocket, fallbackPeer: String) {
+    private fun readClientLoop(sock: BluetoothSocket, fallbackPeer: String, remoteMac: String) {
         BufferedReader(InputStreamReader(sock.inputStream, StandardCharsets.UTF_8)).use { reader ->
             while (true) {
                 val line = reader.readLine() ?: break
@@ -297,7 +311,15 @@ class BtServerService : Service() {
                         val carName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                         sendToClient(NotifPacket.helloAck(carName))
                         val phoneName = packet.deviceName.ifBlank { fallbackPeer }
+                        val store = CarSettingsStore.get(this)
+                        if (store.settings.value.autoLockPhone &&
+                            store.settings.value.lockedPhoneMac.isBlank() &&
+                            remoteMac.isNotBlank()
+                        ) {
+                            store.pinPhone(remoteMac, phoneName)
+                        }
                         val bat = if (packet.batteryPct >= 0) " • ${packet.batteryPct}%${if (packet.isCharging) "⚡" else ""}" else ""
+                        val lockTag = if (store.settings.value.lockedPhoneMac.isNotBlank()) " 🔒" else ""
                         CarNotifStore.updateServerState(
                             status = ServerStatus.CONNECTED,
                             handshakeVerified = true,
@@ -306,7 +328,7 @@ class BtServerService : Service() {
                             phoneBatteryPct = packet.batteryPct,
                             phoneCharging = packet.isCharging,
                             lastHeartbeatMs = System.currentTimeMillis(),
-                            detail = "Handshake OK • $phoneName$bat (${packet.appCount} apps)"
+                            detail = "Handshake OK$lockTag • $phoneName$bat (${packet.appCount} apps)"
                         )
                         BydNotifyWidgetProvider.refreshAll(this)
                         updateNotification("Handshake OK • $phoneName$bat")

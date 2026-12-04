@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.bydbtnotify.shared.AccentPreset
 import com.bydbtnotify.shared.NotifPacket
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,8 +98,8 @@ class CarMainActivity : ComponentActivity() {
             val settingsStore = remember { CarSettingsStore.get(this) }
             val settings by settingsStore.settings.collectAsState()
             val isDark = settings.isDarkNow()
-            val tokens = remember(settings.designSystem, isDark) {
-                UiStyleTokens.resolve(settings.designSystem, isDark)
+            val tokens = remember(settings.designSystem, isDark, settings.accentPreset) {
+                UiStyleTokens.resolve(settings.designSystem, isDark, settings.accentPreset)
             }
             MaterialTheme(colorScheme = tokens.colorScheme) {
                 Surface(modifier = Modifier.fillMaxSize(), color = tokens.colorScheme.background) {
@@ -146,17 +147,10 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
 
     val dndActive = settings.dndUntilMs > System.currentTimeMillis()
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(18.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        // LEFT PANE: Big Automotive Control Panel
+    val controlsPane: @Composable () -> Unit = {
         Column(
             modifier = Modifier
-                .weight(0.45f)
-                .fillMaxHeight()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -164,12 +158,12 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 colors = CardDefaults.cardColors(
                     containerColor = when {
                         serverState.handshakeVerified -> Color(0xFF065F46)
-                        serverState.status == ServerStatus.CONNECTED -> Color(0xFF0E7490)
-                        serverState.status == ServerStatus.LISTENING -> Color(0xFF1E3A8A)
+                        serverState.status == ServerStatus.CONNECTED -> tokens.primaryBg
+                        serverState.status == ServerStatus.LISTENING -> tokens.primaryBg
                         else -> Color(0xFF334155)
                     }
                 ),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(tokens.cardCorner),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -192,7 +186,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                             " • ${serverState.phoneBatteryPct}%${if (serverState.phoneCharging) "⚡" else ""}"
                         } else ""
                         Text(
-                            text = if (serverState.handshakeVerified) "BYD NOTIFY • ${settings.designSystem.shortName}$bat" else "BYD NOTIFY • ${settings.designSystem.shortName}",
+                            text = "BYD NOTIFY • ${settings.designSystem.shortName}$bat",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
@@ -200,7 +194,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                         Text(
                             text = serverState.detail,
                             fontSize = 15.sp,
-                            color = Color.White.copy(alpha = 0.92f),
+                            color = Color.White.copy(alpha = 0.94f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -213,7 +207,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                     title = "ALLOW FLOATING BANNER",
                     subtitle = "Tap to grant Display Over Other Apps",
                     icon = Icons.Default.Layers,
-                    containerColor = Color(0xFFD97706),
+                    containerColor = Color(0xFF92400E),
                     contentColor = Color.White,
                     onClick = {
                         context.startActivity(
@@ -228,7 +222,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                     title = "GRANT BLUETOOTH ACCESS",
                     subtitle = "Required to receive notifications",
                     icon = Icons.AutoMirrored.Filled.BluetoothSearching,
-                    containerColor = Color(0xFFDC2626),
+                    containerColor = Color(0xFF991B1B),
                     contentColor = Color.White,
                     onClick = { permLauncher.launch(requiredCarPermissions()) }
                 )
@@ -239,7 +233,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 subtitle = if (settings.bannerEnabled) "${settings.bannerPosition.name.replace('_', ' ')} • ${if (settings.compactTicker) "Ticker" else "Stacked"}" else "OFF — History list only",
                 icon = if (settings.bannerEnabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
                 enabled = settings.bannerEnabled,
-                activeColor = Color(0xFF0284C7),
+                activeColor = tokens.primaryBg,
                 onClick = {
                     hasOverlay = Settings.canDrawOverlays(context)
                     settingsStore.setBannerEnabled(!settings.bannerEnabled)
@@ -251,7 +245,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 subtitle = if (settings.ttsEnabled) "ON — Auto-ducks music" else "OFF — ${if (settings.chimeEnabled) "Chime only" else "Silent"}",
                 icon = if (settings.ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                 enabled = settings.ttsEnabled,
-                activeColor = Color(0xFF059669),
+                activeColor = Color(0xFF065F46),
                 onClick = { settingsStore.setTtsEnabled(!settings.ttsEnabled) }
             )
 
@@ -260,7 +254,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 subtitle = if (settings.privacyMode) "ON — Sender shown, text hidden" else "OFF — Shows full message",
                 icon = if (settings.privacyMode) Icons.Default.Lock else Icons.Default.LockOpen,
                 enabled = settings.privacyMode,
-                activeColor = Color(0xFF7C3AED),
+                activeColor = Color(0xFF5B21B6),
                 onClick = { settingsStore.setPrivacyMode(!settings.privacyMode) }
             )
 
@@ -269,7 +263,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 subtitle = if (dndActive) "Pauses phone alerts (VIPs still pass)" else "Tap to silence non-VIP alerts",
                 icon = Icons.Default.DoNotDisturbOn,
                 enabled = dndActive,
-                activeColor = Color(0xFFB45309),
+                activeColor = Color(0xFF78350F),
                 onClick = {
                     val nextUntil = if (dndActive) 0L else System.currentTimeMillis() + 15 * 60_000L
                     BtServerService.setDndUntil(context, nextUntil)
@@ -279,8 +273,9 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { showSettingsDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryBg, contentColor = tokens.primaryFg),
                     modifier = Modifier.weight(1f).height(64.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(tokens.buttonCorner)
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(6.dp))
@@ -292,9 +287,9 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                         hasOverlay = Settings.canDrawOverlays(context)
                         showDebugDialog = true
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF115E59), contentColor = Color.White),
                     modifier = Modifier.weight(1f).height(64.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(tokens.buttonCorner)
                 ) {
                     Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(6.dp))
@@ -307,19 +302,19 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                         CarNotifStore.clearHistory()
                     },
                     modifier = Modifier.weight(0.8f).height(64.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(tokens.buttonCorner)
                 ) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(24.dp))
                 }
             }
         }
+    }
 
-        // RIGHT PANE: Large Scrollable Notification Feed
+    val feedPane: @Composable () -> Unit = {
         val feedBg = tokens.colorScheme.surface
         Column(
             modifier = Modifier
-                .weight(0.55f)
-                .fillMaxHeight()
+                .fillMaxSize()
                 .background(feedBg, RoundedCornerShape(tokens.cardCorner))
                 .border(tokens.cardBorderWidth, tokens.cardBorderColor, RoundedCornerShape(tokens.cardCorner))
                 .padding(18.dp)
@@ -328,7 +323,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                 text = "RECENT NOTIFICATIONS (${history.size})",
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
+                color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF1E293B)
             )
             Spacer(Modifier.height(12.dp))
 
@@ -339,7 +334,7 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                         Spacer(Modifier.height(10.dp))
                         Text("No notifications yet", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
-                        Text("Tap DEBUG to test stacked bursts, calls & quick-replies", fontSize = 16.sp, color = Color(0xFF64748B))
+                        Text("Tap DEBUG to test stacked bursts, calls & quick-replies", fontSize = 16.sp, color = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155))
                     }
                 }
             } else {
@@ -361,6 +356,21 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
                     }
                 }
             }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        if (settings.swapColumns) {
+            Box(Modifier.weight(0.55f).fillMaxHeight()) { feedPane() }
+            Box(Modifier.weight(0.45f).fillMaxHeight()) { controlsPane() }
+        } else {
+            Box(Modifier.weight(0.45f).fillMaxHeight()) { controlsPane() }
+            Box(Modifier.weight(0.55f).fillMaxHeight()) { feedPane() }
         }
     }
 
@@ -414,23 +424,24 @@ private fun CarTabletDashboard(isDark: Boolean, tokens: DesignTokens) {
 private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var otaStatus by remember { mutableStateOf("") }
     var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
     var otaBusy by remember { mutableStateOf(false) }
 
     val currentVer = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.1.0" }.getOrDefault("2.1.0")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.0" }.getOrDefault("2.2.0")
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Theme, Banner & GitHub OTA (v$currentVer)", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("Theme, Security & OTA (v$currentVer)", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                OptionToggleRow("Swap Columns (Controls Left ↔ Right)", settings.swapColumns) { store.setSwapColumns(it) }
+
                 Text("UI Design System", fontWeight = FontWeight.Bold)
                 UiDesignSystem.entries.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -439,13 +450,50 @@ private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onD
                             Button(
                                 onClick = { store.setDesignSystem(ds) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selected) Color(0xFF0284C7) else Color(0xFF334155)
+                                    containerColor = if (selected) Color(0xFF075985) else Color(0xFF334155),
+                                    contentColor = Color.White
                                 ),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(ds.shortName, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                    }
+                }
+
+                Text("Theme Color (WCAG AAA 7:1 Auto Light/Dark)", fontWeight = FontWeight.Bold)
+                AccentPreset.entries.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { preset ->
+                            val selected = settings.accentPreset == preset
+                            val swatch = Color(0xFF000000L or preset.darkBgRgb.toLong())
+                            Button(
+                                onClick = { store.setAccentPreset(preset) },
+                                colors = ButtonDefaults.buttonColors(containerColor = swatch, contentColor = Color.White),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(if (selected) 2.5.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                            ) {
+                                Text(preset.label, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                Text("Anti-Hijack Bluetooth Phone Lock", fontWeight = FontWeight.Bold)
+                OptionToggleRow("Auto-Lock to First Verified Phone", settings.autoLockPhone) { store.setAutoLockPhone(it) }
+                if (settings.lockedPhoneMac.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Locked to: ${settings.lockedPhoneName.ifBlank { settings.lockedPhoneMac }}",
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            store.unpinPhone()
+                            Toast.makeText(context, "Phone lock cleared — ready to pair new phone", Toast.LENGTH_SHORT).show()
+                        }) { Text("UNPAIR") }
                     }
                 }
 
@@ -497,17 +545,7 @@ private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onD
                 OptionToggleRow("Floating Unread Mini-Bubble", settings.miniBubbleEnabled) { store.setMiniBubbleEnabled(it) }
                 OptionToggleRow("Subtle Category Chime", settings.chimeEnabled) { store.setChimeEnabled(it) }
 
-                Text("GitHub OTA Updates (hinzwifi/byd-bt-notify)", fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = {
-                        tokenInput = it
-                        store.setGithubToken(it)
-                    },
-                    label = { Text("GitHub Token (only needed if repo is private)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Text("GitHub OTA Updates (Public • hinzwifi/byd-bt-notify)", fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         enabled = !otaBusy,
@@ -515,7 +553,7 @@ private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onD
                             otaBusy = true
                             otaStatus = "Checking GitHub..."
                             scope.launch {
-                                val res = GitHubOtaUpdater.checkLatest(currentVer, tokenInput)
+                                val res = GitHubOtaUpdater.checkLatest(currentVer)
                                 otaBusy = false
                                 res.onSuccess { info ->
                                     otaRelease = info
@@ -530,13 +568,13 @@ private fun CarOptionsDialog(store: CarSettingsStore, settings: CarSettings, onD
                     if (otaRelease?.isNewer == true) {
                         Button(
                             enabled = !otaBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46)),
                             onClick = {
                                 val info = otaRelease ?: return@Button
                                 otaBusy = true
                                 otaStatus = "Downloading ${info.tagName}..."
                                 scope.launch {
-                                    val res = GitHubOtaUpdater.downloadAndInstall(context, info, tokenInput)
+                                    val res = GitHubOtaUpdater.downloadAndInstall(context, info)
                                     otaBusy = false
                                     otaStatus = res.fold(
                                         onSuccess = { "Installer opened!" },

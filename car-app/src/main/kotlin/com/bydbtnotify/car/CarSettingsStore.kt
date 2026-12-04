@@ -1,6 +1,7 @@
 package com.bydbtnotify.car
 
 import android.content.Context
+import com.bydbtnotify.shared.AccentPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +22,11 @@ data class CarSettings(
     val bannerDurationSec: Int = 9,
     val themeMode: CarThemeMode = CarThemeMode.AUTO,
     val designSystem: UiDesignSystem = UiDesignSystem.MATERIAL_3,
-    val githubToken: String = "",
+    val accentPreset: AccentPreset = AccentPreset.OCEAN,
+    val swapColumns: Boolean = false,
+    val lockedPhoneMac: String = "",
+    val lockedPhoneName: String = "",
+    val autoLockPhone: Boolean = true,
     val dndUntilMs: Long = 0L
 ) {
     fun isDarkNow(): Boolean = when (themeMode) {
@@ -50,6 +55,9 @@ class CarSettingsStore(context: Context) {
         val ds = runCatching {
             UiDesignSystem.valueOf(prefs.getString(KEY_DESIGN, UiDesignSystem.MATERIAL_3.name) ?: UiDesignSystem.MATERIAL_3.name)
         }.getOrDefault(UiDesignSystem.MATERIAL_3)
+        val accent = runCatching {
+            AccentPreset.valueOf(prefs.getString(KEY_ACCENT, AccentPreset.OCEAN.name) ?: AccentPreset.OCEAN.name)
+        }.getOrDefault(AccentPreset.OCEAN)
         return CarSettings(
             bannerEnabled = prefs.getBoolean(KEY_BANNER, true),
             ttsEnabled = prefs.getBoolean(KEY_TTS, true),
@@ -61,7 +69,11 @@ class CarSettingsStore(context: Context) {
             bannerDurationSec = prefs.getInt(KEY_DURATION, 9),
             themeMode = theme,
             designSystem = ds,
-            githubToken = prefs.getString(KEY_GH_TOKEN, "") ?: "",
+            accentPreset = accent,
+            swapColumns = prefs.getBoolean(KEY_SWAP_COLS, false),
+            lockedPhoneMac = prefs.getString(KEY_LOCKED_MAC, "") ?: "",
+            lockedPhoneName = prefs.getString(KEY_LOCKED_NAME, "") ?: "",
+            autoLockPhone = prefs.getBoolean(KEY_AUTO_LOCK, true),
             dndUntilMs = prefs.getLong(KEY_DND, 0L)
         )
     }
@@ -79,7 +91,11 @@ class CarSettingsStore(context: Context) {
             .putInt(KEY_DURATION, next.bannerDurationSec)
             .putString(KEY_THEME, next.themeMode.name)
             .putString(KEY_DESIGN, next.designSystem.name)
-            .putString(KEY_GH_TOKEN, next.githubToken)
+            .putString(KEY_ACCENT, next.accentPreset.name)
+            .putBoolean(KEY_SWAP_COLS, next.swapColumns)
+            .putString(KEY_LOCKED_MAC, next.lockedPhoneMac)
+            .putString(KEY_LOCKED_NAME, next.lockedPhoneName)
+            .putBoolean(KEY_AUTO_LOCK, next.autoLockPhone)
             .putLong(KEY_DND, next.dndUntilMs)
             .apply()
         _settings.value = next
@@ -95,7 +111,11 @@ class CarSettingsStore(context: Context) {
     fun setBannerDurationSec(v: Int) = update { it.copy(bannerDurationSec = v) }
     fun setThemeMode(v: CarThemeMode) = update { it.copy(themeMode = v) }
     fun setDesignSystem(v: UiDesignSystem) = update { it.copy(designSystem = v) }
-    fun setGithubToken(v: String) = update { it.copy(githubToken = v) }
+    fun setAccentPreset(v: AccentPreset) = update { it.copy(accentPreset = v) }
+    fun setSwapColumns(v: Boolean) = update { it.copy(swapColumns = v) }
+    fun setAutoLockPhone(v: Boolean) = update { it.copy(autoLockPhone = v) }
+    fun pinPhone(mac: String, name: String) = update { it.copy(lockedPhoneMac = mac, lockedPhoneName = name) }
+    fun unpinPhone() = update { it.copy(lockedPhoneMac = "", lockedPhoneName = "") }
     fun setDndUntilMs(v: Long) = update { it.copy(dndUntilMs = v) }
 
     fun exportJson(): String {
@@ -143,7 +163,11 @@ class CarSettingsStore(context: Context) {
         private const val KEY_DURATION = "banner_dur"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_DESIGN = "design_system"
-        private const val KEY_GH_TOKEN = "github_token"
+        private const val KEY_ACCENT = "accent_preset"
+        private const val KEY_SWAP_COLS = "swap_columns"
+        private const val KEY_LOCKED_MAC = "locked_phone_mac"
+        private const val KEY_LOCKED_NAME = "locked_phone_name"
+        private const val KEY_AUTO_LOCK = "auto_lock_phone"
         private const val KEY_DND = "dnd_until"
 
         @Volatile

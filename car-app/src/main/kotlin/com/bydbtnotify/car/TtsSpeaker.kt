@@ -87,6 +87,7 @@ class TtsSpeaker(context: Context) : TextToSpeech.OnInitListener {
         ready = false
         pendingCount.set(0)
         try {
+            tts?.setOnUtteranceProgressListener(null)
             tts?.stop()
             tts?.shutdown()
         } catch (_: Exception) {

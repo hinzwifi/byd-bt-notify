@@ -90,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.bydbtnotify.shared.AccentPreset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,7 +110,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val store = remember { AllowedAppsStore.get(this) }
             val designSystem by store.designSystem.collectAsState()
-            val tokens = remember(designSystem) { PhoneUiStyleTokens.resolve(designSystem) }
+            val accentPreset by store.accentPreset.collectAsState()
+            val tokens = remember(designSystem, accentPreset) {
+                PhoneUiStyleTokens.resolve(designSystem, accentPreset)
+            }
             MaterialTheme(colorScheme = tokens.colorScheme) {
                 PhoneDashboardScreen()
             }
@@ -430,15 +434,14 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
     val blockPromos by store.blockPromos.collectAsState()
     val vipCsv by store.vipSendersCsv.collectAsState()
     val designSystem by store.designSystem.collectAsState()
-    val ghToken by store.githubToken.collectAsState()
+    val accentPreset by store.accentPreset.collectAsState()
     var vipInput by remember(vipCsv) { mutableStateOf(vipCsv) }
-    var tokenInput by remember(ghToken) { mutableStateOf(ghToken) }
     var otaStatus by remember { mutableStateOf("") }
     var otaRelease by remember { mutableStateOf<PhoneOtaReleaseInfo?>(null) }
     var otaBusy by remember { mutableStateOf(false) }
 
     val currentVer = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.1.0" }.getOrDefault("2.1.0")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.0" }.getOrDefault("2.2.0")
     }
 
     AlertDialog(
@@ -462,12 +465,38 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
                         }
                     }
                 }
+                Text("Theme Color (WCAG AAA 7:1)", fontWeight = FontWeight.SemiBold)
+                AccentPreset.entries.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { preset ->
+                            FilterChip(
+                                selected = accentPreset == preset,
+                                onClick = { store.setAccentPreset(preset) },
+                                label = { Text(preset.label, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto-Redact OTP Codes", fontWeight = FontWeight.SemiBold)
                         Text("Masks 4–8 digit verification codes", style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = redactOtp, onCheckedChange = { store.setRedactOtp(it) })
+                }
+                Text("Theme Color (WCAG AAA 7:1)", fontWeight = FontWeight.SemiBold)
+                AccentPreset.entries.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { preset ->
+                            FilterChip(
+                                selected = accentPreset == preset,
+                                onClick = { store.setAccentPreset(preset) },
+                                label = { Text(preset.label, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
@@ -487,16 +516,6 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = {
-                        tokenInput = it
-                        store.setGithubToken(it)
-                    },
-                    label = { Text("GitHub Token (if repo is private)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         enabled = !otaBusy,
@@ -504,7 +523,7 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
                             otaBusy = true
                             otaStatus = "Checking GitHub..."
                             scope.launch {
-                                val res = PhoneGitHubOtaUpdater.checkLatest(currentVer, tokenInput)
+                                val res = PhoneGitHubOtaUpdater.checkLatest(currentVer)
                                 otaBusy = false
                                 res.onSuccess { info ->
                                     otaRelease = info
@@ -524,7 +543,7 @@ private fun SmartRulesAndBackupDialog(store: AllowedAppsStore, onDismiss: () -> 
                                 otaBusy = true
                                 otaStatus = "Downloading..."
                                 scope.launch {
-                                    val res = PhoneGitHubOtaUpdater.downloadAndInstall(context, info, tokenInput)
+                                    val res = PhoneGitHubOtaUpdater.downloadAndInstall(context, info)
                                     otaBusy = false
                                     otaStatus = res.fold(
                                         onSuccess = { "Installer opened!" },

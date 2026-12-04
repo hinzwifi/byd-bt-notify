@@ -112,6 +112,7 @@ class HeadsUpOverlayManager(
     }
 
     fun dismiss() {
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             entries.clear()
             overflowCount = 0
@@ -233,7 +234,7 @@ class HeadsUpOverlayManager(
         }
 
         val compact = settings.compactTicker || entries.size >= 2
-        val tokens = UiStyleTokens.resolve(settings.designSystem, isDark)
+        val tokens = UiStyleTokens.resolve(settings.designSystem, isDark, settings.accentPreset)
         entries.forEachIndexed { idx, entry ->
             val card = buildCardView(entry, compact, settings.compactTicker, isDark, tokens)
             val lp = LinearLayout.LayoutParams(
